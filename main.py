@@ -16,6 +16,9 @@ logger = logging.getLogger("TaskManager")
 def main():
     """Main entry point for the application."""
     try:
+        # Enable logging to console
+        logging.basicConfig(level=logging.DEBUG)
+        
         # Create root window
         root = tk.Tk()
         
@@ -27,7 +30,9 @@ def main():
         root.mainloop()
         
     except Exception as e:
-        logger.critical(f"Application crashed: {e}", exc_info=True)
+        print(f"Application crashed: {e}", file=sys.stderr)
+        import traceback
+        traceback.print_exc()
         sys.exit(1)
 
 
