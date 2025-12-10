@@ -41,6 +41,27 @@ class Settings:
         "Urgent": "#FF6B6B"     # Red
     }
     
+    # Task status and colors
+    TASK_STATUSES = ["Pending", "In Progress", "Blocked", "Completed", "Archived", "Overdue"]
+    STATUS_COLORS = {
+        "Pending": "#2196F3",      # Blue
+        "In Progress": "#FF9800",  # Orange
+        "Blocked": "#f44336",      # Red
+        "Completed": "#4CAF50",    # Green
+        "Archived": "#9E9E9E",     # Gray
+        "Overdue": "#9C27B0"       # Purple
+    }
+    
+    # Status transition rules
+    STATUS_TRANSITIONS = {
+        "Pending": ["In Progress", "Blocked", "Archived"],
+        "In Progress": ["Pending", "Blocked", "Completed", "Archived"],
+        "Blocked": ["Pending", "In Progress", "Archived"],
+        "Completed": ["In Progress", "Archived"],
+        "Archived": ["Pending"],
+        "Overdue": ["In Progress", "Blocked", "Completed", "Archived"]
+    }
+    
     # Export settings
     EXPORT_DIR = DATA_DIR / "exports"
     BACKUP_DIR = DATA_DIR / "backups"

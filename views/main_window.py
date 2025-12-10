@@ -27,6 +27,14 @@ class TaskManagerApp:
         self.root.title("Task Manager Pro")
         self.root.geometry(f"{Settings.WINDOW_WIDTH}x{Settings.WINDOW_HEIGHT}")
         
+        # Create style
+        self.style = ttk.Style()
+        self.style.theme_use("clam")
+        
+        # Initialize drag variables
+        self.dragging_task = None
+        self.drag_icon = None
+        
         # Initialize database
         try:
             self.db = TaskDatabase(db_file)
@@ -35,6 +43,9 @@ class TaskManagerApp:
             messagebox.showerror("Database Error", f"Failed to initialize database: {e}")
             self.root.destroy()
             return
+            
+        # Schedule overdue check every 5 minutes
+        self._schedule_overdue_check()
         
         # Current filter state
         self.current_filter = {"category": None, "priority": None, "search": None}
@@ -77,8 +88,14 @@ class TaskManagerApp:
         task_menu.add_command(label="Edit Task", command=self.edit_task, accelerator="Ctrl+E")
         task_menu.add_command(label="Delete Task", command=self.delete_task, accelerator="Delete")
         task_menu.add_separator()
-        task_menu.add_command(label="Mark Complete", command=self.mark_complete)
-        task_menu.add_command(label="Mark Incomplete", command=self.mark_incomplete)
+        # Status Management
+        status_menu = tk.Menu(task_menu, tearoff=0)
+        for status in Settings.TASK_STATUSES:
+            status_menu.add_command(
+                label=f"Set to {status}", 
+                command=lambda s=status: self.set_task_status(s)
+            )
+        task_menu.add_cascade(label="Set Status", menu=status_menu)
         
         # Category menu
         category_menu = tk.Menu(menubar, tearoff=0)
@@ -88,6 +105,11 @@ class TaskManagerApp:
         # View menu
         view_menu = tk.Menu(menubar, tearoff=0)
         menubar.add_cascade(label="View", menu=view_menu)
+        self.view_mode = tk.StringVar(value="list")
+        view_menu.add_radiobutton(label="List View", variable=self.view_mode, value="list", command=self.switch_to_list_view)
+        view_menu.add_radiobutton(label="Kanban View", variable=self.view_mode, value="kanban", command=self.switch_to_kanban_view)
+        view_menu.add_radiobutton(label="Calendar View", variable=self.view_mode, value="calendar", command=self.switch_to_calendar_view)
+        view_menu.add_separator()
         view_menu.add_command(label="Refresh", command=self.refresh_all, accelerator="F5")
         view_menu.add_command(label="Statistics", command=self.show_statistics)
         
@@ -180,17 +202,36 @@ class TaskManagerApp:
             command=self.delete_task
         ).pack(side=tk.LEFT, padx=5)
         
-        ttk.Button(
-            button_frame, 
-            text="Mark Complete", 
-            command=self.mark_complete
-        ).pack(side=tk.LEFT, padx=5)
+        # Status buttons frame
+        status_btn_frame = ttk.Frame(button_frame)
+        status_btn_frame.pack(side=tk.LEFT, padx=10)
         
         ttk.Button(
-            button_frame, 
-            text="Mark Incomplete", 
-            command=self.mark_incomplete
-        ).pack(side=tk.LEFT, padx=5)
+            status_btn_frame, 
+            text="Start Progress", 
+            command=lambda: self.set_task_status("In Progress"),
+            style='Accent.TButton'
+        ).pack(side=tk.LEFT, padx=2)
+        
+        ttk.Button(
+            status_btn_frame, 
+            text="Mark Blocked", 
+            command=lambda: self.set_task_status("Blocked"),
+            style='Danger.TButton'
+        ).pack(side=tk.LEFT, padx=2)
+        
+        ttk.Button(
+            status_btn_frame, 
+            text="Mark Complete", 
+            command=lambda: self.set_task_status("Completed"),
+            style='Success.TButton'
+        ).pack(side=tk.LEFT, padx=2)
+        
+        ttk.Button(
+            status_btn_frame, 
+            text="Archive", 
+            command=lambda: self.set_task_status("Archived")
+        ).pack(side=tk.LEFT, padx=2)
         
         ttk.Button(
             button_frame, 
@@ -212,7 +253,7 @@ class TaskManagerApp:
         hsb.pack(side=tk.BOTTOM, fill=tk.X)
         
         # Treeview
-        columns = ("ID", "Description", "Priority", "Category", "Due Date", "Created")
+        columns = ("ID", "Description", "Priority", "Status", "Category", "Due Date", "Created")
         tree = ttk.Treeview(
             tree_frame,
             columns=columns,
@@ -229,6 +270,7 @@ class TaskManagerApp:
         tree.column("ID", width=50, stretch=False)
         tree.column("Description", width=300, stretch=True)
         tree.column("Priority", width=80, stretch=False)
+        tree.column("Status", width=100, stretch=False)
         tree.column("Category", width=100, stretch=False)
         tree.column("Due Date", width=100, stretch=False)
         tree.column("Created", width=150, stretch=False)
@@ -238,6 +280,7 @@ class TaskManagerApp:
         tree.heading("ID", text="ID", command=lambda: self.sort_column(tree, "ID", False))
         tree.heading("Description", text="Description", command=lambda: self.sort_column(tree, "Description", False))
         tree.heading("Priority", text="Priority", command=lambda: self.sort_column(tree, "Priority", False))
+        tree.heading("Status", text="Status", command=lambda: self.sort_column(tree, "Status", False))
         tree.heading("Category", text="Category", command=lambda: self.sort_column(tree, "Category", False))
         tree.heading("Due Date", text="Due Date", command=lambda: self.sort_column(tree, "Due Date", False))
         tree.heading("Created", text="Created", command=lambda: self.sort_column(tree, "Created", False))
@@ -277,44 +320,74 @@ class TaskManagerApp:
         except DatabaseError as e:
             logger.error(f"Failed to refresh categories: {e}")
     
-    def refresh_active_tasks(self):
-        """Refresh active tasks treeview."""
+    def refresh_list_view(self):
+        """Refresh list view tasks."""
         # Clear existing items
         for item in self.active_tree.get_children():
             self.active_tree.delete(item)
-        
-        try:
-            tasks = self.db.get_all_tasks(include_completed=False)
-            self._populate_tree(self.active_tree, tasks)
-        except DatabaseError as e:
-            messagebox.showerror("Error", f"Failed to load tasks: {e}")
-            logger.error(f"Failed to refresh active tasks: {e}")
-    
-    def refresh_completed_tasks(self):
-        """Refresh completed tasks treeview."""
-        # Clear existing items
         for item in self.completed_tree.get_children():
             self.completed_tree.delete(item)
         
         try:
-            tasks = self.db.get_completed_tasks()
-            self._populate_tree(self.completed_tree, tasks)
+            active_tasks = self.db.get_tasks_by_status(["Pending", "In Progress", "Blocked", "Overdue"])
+            completed_tasks = self.db.get_tasks_by_status(["Completed", "Archived"])
+            
+            self._populate_tree(self.active_tree, active_tasks)
+            self._populate_tree(self.completed_tree, completed_tasks)
         except DatabaseError as e:
-            messagebox.showerror("Error", f"Failed to load completed tasks: {e}")
-            logger.error(f"Failed to refresh completed tasks: {e}")
+            messagebox.showerror("Error", f"Failed to load tasks: {e}")
+            logger.error(f"Failed to refresh list view: {e}")
+
+    def refresh_active_tasks(self):
+        """Refresh active tasks treeview."""
+        if self.view_mode.get() == "list":
+            self.refresh_list_view()
+
+    def refresh_completed_tasks(self):
+        """Refresh completed tasks treeview."""
+        if self.view_mode.get() == "list":
+            self.refresh_list_view()
     
     def refresh_all(self):
         """Refresh all UI components."""
+        # Update overdue tasks before refreshing
+        self._update_overdue_tasks()
+        
         self.refresh_categories()
-        self.refresh_active_tasks()
-        self.refresh_completed_tasks()
+        
+        if self.view_mode.get() == "list":
+            self.refresh_list_view()
+        elif self.view_mode.get() == "kanban":
+            self.refresh_kanban_view()
+        elif self.view_mode.get() == "calendar":
+            self.refresh_calendar_view()
+        
         self.update_status_statistics()
+    
+    def _update_overdue_tasks(self):
+        """Update tasks that are overdue to Overdue status."""
+        try:
+            # Get all tasks that are In Progress and overdue
+            in_progress_tasks = self.db.get_tasks_by_status("In Progress")
+            for task in in_progress_tasks:
+                if task.is_overdue() and task.status != "Overdue":
+                    # Update to Overdue status
+                    self.db.update_task_status(task.id, "Overdue")
+        except DatabaseError as e:
+            messagebox.showerror("Error", f"Failed to update overdue tasks: {str(e)}")
+            logger.error(f"Failed to update overdue tasks: {e}")
+    
+    def _schedule_overdue_check(self):
+        """Schedule periodic overdue checks every 5 minutes."""
+        self._update_overdue_tasks()
+        # Schedule next check in 5 minutes (300,000 milliseconds)
+        self.root.after(300000, self._schedule_overdue_check)
     
     def _populate_tree(self, tree: ttk.Treeview, tasks: list):
         """Populate treeview with tasks."""
         for task in tasks:
-            # Determine row color based on priority
-            tags = (task.priority.lower(),)
+            # Determine row color based on status
+            tags = (task.status.lower().replace(" ", "_"),)
             if task.is_overdue():
                 tags += ("overdue",)
             
@@ -329,6 +402,7 @@ class TaskManagerApp:
                     task.id,
                     task.description,
                     task.priority,
+                    task.status,
                     task.category,
                     due_date,
                     created
@@ -337,10 +411,10 @@ class TaskManagerApp:
             )
         
         # Configure tags for color coding
-        tree.tag_configure("low", background=Settings.PRIORITY_COLORS["Low"])
-        tree.tag_configure("medium", background=Settings.PRIORITY_COLORS["Medium"])
-        tree.tag_configure("high", background=Settings.PRIORITY_COLORS["High"])
-        tree.tag_configure("urgent", background=Settings.PRIORITY_COLORS["Urgent"])
+        for status in Settings.TASK_STATUSES:
+            tag_name = status.lower().replace(" ", "_")
+            tree.tag_configure(tag_name, background=Settings.STATUS_COLORS[status])
+        
         tree.tag_configure("overdue", foreground="#FF0000", font=("TkDefaultFont", 9, "bold"))
     
     def get_selected_task_id(self) -> Optional[int]:
@@ -405,77 +479,62 @@ class TaskManagerApp:
             except DatabaseError as e:
                 messagebox.showerror("Error", f"Failed to delete task: {e}")
     
-    def mark_complete(self):
-        """Mark selected task as complete."""
+    def set_task_status(self, new_status: str):
+        """Update selected task to the specified status."""
         task_id = self.get_selected_task_id()
         if not task_id:
-            messagebox.showwarning("No Selection", "Please select a task to mark complete")
+            messagebox.showwarning("No Selection", "Please select a task to update status")
             return
         
         try:
-            self.db.mark_task_complete(task_id)
+            self.db.update_task_status(task_id, new_status)
             self.refresh_all()
-            self.update_status(f"Task marked as complete (ID: {task_id})")
-            logger.info(f"Task marked complete: {task_id}")
+            self.update_status(f"Task status updated to {new_status} (ID: {task_id})")
+            logger.info(f"Task {task_id} status set to {new_status}")
         except DatabaseError as e:
-            messagebox.showerror("Error", f"Failed to mark task complete: {e}")
+            messagebox.showerror("Error", f"Failed to update task status: {e}")
+    
+    def mark_complete(self):
+        """Mark selected task as complete."""
+        self.set_task_status("Completed")
     
     def mark_incomplete(self):
         """Mark selected task as incomplete."""
-        task_id = self.get_selected_task_id()
-        if not task_id:
-            messagebox.showwarning("No Selection", "Please select a task to mark incomplete")
-            return
-        
-        try:
-            self.db.mark_task_incomplete(task_id)
-            self.refresh_all()
-            self.update_status(f"Task marked as incomplete (ID: {task_id})")
-            logger.info(f"Task marked incomplete: {task_id}")
-        except DatabaseError as e:
-            messagebox.showerror("Error", f"Failed to mark task incomplete: {e}")
+        self.set_task_status("To Do")
     
     def apply_filters(self):
-        """Apply search and filter criteria."""
-        # Store filter state
-        self.current_filter["search"] = self.search_var.get()
-        self.current_filter["category"] = self.category_filter_var.get()
-        self.current_filter["priority"] = self.priority_filter_var.get()
+        """Apply filters to task list."""
+        if self.view_mode.get() != "list":
+            return
+            
+        search_term = self.search_var.get().lower()
+        category = self.category_filter_var.get()
+        priority = self.priority_filter_var.get()
         
-        # Get all tasks
         try:
-            all_tasks = self.db.get_all_tasks(include_completed=False)
+            tasks = self.db.get_tasks_by_status(["Pending", "In Progress", "Blocked", "Overdue"])
             
-            # Apply filters
-            filtered_tasks = all_tasks
+            # Apply search filter
+            if search_term:
+                tasks = [task for task in tasks if search_term in task.description.lower()]
             
-            if self.current_filter["search"]:
-                search_lower = self.current_filter["search"].lower()
-                filtered_tasks = [
-                    t for t in filtered_tasks 
-                    if search_lower in t.description.lower()
-                ]
+            # Apply category filter
+            if category and category != "All":
+                tasks = [task for task in tasks if task.category == category]
             
-            if self.current_filter["category"] and self.current_filter["category"] != "All":
-                filtered_tasks = [
-                    t for t in filtered_tasks 
-                    if t.category == self.current_filter["category"]
-                ]
+            # Apply priority filter
+            if priority and priority != "All":
+                tasks = [task for task in tasks if task.priority == priority]
             
-            if self.current_filter["priority"] and self.current_filter["priority"] != "All":
-                filtered_tasks = [
-                    t for t in filtered_tasks 
-                    if t.priority == self.current_filter["priority"]
-                ]
-            
-            # Update tree
+            # Refresh active tasks tree
             for item in self.active_tree.get_children():
                 self.active_tree.delete(item)
-            self._populate_tree(self.active_tree, filtered_tasks)
             
-            self.update_status(f"Showing {len(filtered_tasks)} of {len(all_tasks)} tasks")
+            self._populate_tree(self.active_tree, tasks)
+            self.update_status(f"Showing {len(tasks)} tasks")
         except DatabaseError as e:
             messagebox.showerror("Error", f"Failed to apply filters: {e}")
+            logger.error(f"Failed to apply filters: {e}")
     
     def clear_filters(self):
         """Clear all filters and search."""
@@ -504,38 +563,189 @@ class TaskManagerApp:
         """Show task statistics dialog."""
         try:
             stats = self.db.get_task_statistics()
+            status_stats = self.db.get_task_status_stats()
             
-            message = f"""Task Statistics:
+            status_text = "\nStatus Breakdown:\n"
+            status_text += "\n".join([f"{k}: {v}" for k, v in status_stats.items()])
             
+            stats_text = f"""
+Task Statistics:
 Total Tasks: {stats['total']}
-Active Tasks: {stats['active']}
-Completed Tasks: {stats['completed']}
-Overdue Tasks: {stats['overdue']}
+{status_text}
 
-Tasks by Priority:
+Priority Breakdown:
 """
             for priority in Settings.PRIORITY_LEVELS:
                 count = stats['by_priority'].get(priority, 0)
-                message += f"  {priority}: {count}\n"
+                stats_text += f"  {priority}: {count}\n"
             
-            message += "\nTasks by Category:\n"
+            stats_text += "\nCategory Breakdown:\n"
             for category, count in stats['by_category'].items():
-                message += f"  {category}: {count}\n"
+                stats_text += f"  {category}: {count}\n"
             
-            messagebox.showinfo("Task Statistics", message)
+            messagebox.showinfo("Task Statistics", stats_text.strip())
         except DatabaseError as e:
             messagebox.showerror("Error", f"Failed to get statistics: {e}")
+            logger.error(f"Failed to show statistics: {e}")
+
+    def switch_to_list_view(self):
+        """Switch to list view mode."""
+        if hasattr(self, 'kanban_frame'):
+            self.kanban_frame.pack_forget()
+        if hasattr(self, 'calendar_frame'):
+            self.calendar_frame.pack_forget()
+        self.notebook.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
+        self.refresh_list_view()
+
+    def switch_to_kanban_view(self):
+        """Switch to kanban view mode."""
+        self.notebook.pack_forget()
+        if hasattr(self, 'calendar_frame'):
+            self.calendar_frame.pack_forget()
+        if not hasattr(self, 'kanban_frame'):
+            self._setup_kanban_view()
+        self.kanban_frame.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
+        self.refresh_kanban_view()
+
+    def switch_to_calendar_view(self):
+        """Switch to calendar view mode."""
+        self.notebook.pack_forget()
+        if hasattr(self, 'kanban_frame'):
+            self.kanban_frame.pack_forget()
+        if not hasattr(self, 'calendar_frame'):
+            self._setup_calendar_view()
+        self.calendar_frame.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
+        self.refresh_calendar_view()
+        
+    def _setup_kanban_view(self):
+        """Initialize kanban view frames"""
+        self.kanban_frame = ttk.Frame(self.root)
+        self.kanban_frames = {}
+        
+        for i, status in enumerate(Settings.TASK_STATUSES):
+            if status == "Overdue":
+                continue
+            col_frame = ttk.Frame(self.kanban_frame)
+            col_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=5, pady=5)
+            ttk.Label(col_frame, text=status, font=('TkDefaultFont', 11, 'bold')).pack(anchor=tk.W, padx=2, pady=2)
+            task_container = ttk.Frame(col_frame)
+            task_container.pack(fill=tk.BOTH, expand=True, pady=5)
+            self.kanban_frames[status] = task_container
+
+    def _setup_calendar_view(self):
+        """Initialize calendar view"""
+        self.calendar_frame = ttk.Frame(self.root)
+        ttk.Label(self.calendar_frame, text="Calendar View (Coming Soon)", font=('TkDefaultFont', 14)).pack(expand=True)
+
+    def refresh_kanban_view(self):
+        """Refresh kanban board view."""
+        # Clear existing cards
+        for frame in self.kanban_frames.values():
+            for widget in frame.winfo_children():
+                widget.destroy()
+        
+        try:
+            # Get tasks by status
+            for status in Settings.TASK_STATUSES:
+                if status == "Overdue":
+                    continue
+                    
+                tasks = self.db.get_tasks_by_status([status])
+                status_frame = self.kanban_frames[status]
+                
+                for task in tasks:
+                    card = ttk.Frame(status_frame, padding=5, relief=tk.RAISED, borderwidth=1)
+                    card.pack(fill=tk.X, padx=5, pady=3)
+                    
+                    # Set card background color
+                    color = Settings.STATUS_COLORS.get(status, "#FFFFFF")
+                    card.configure(style=f"{status.replace(' ', '')}.TFrame")
+                    self.root.style.configure(f"{status.replace(' ', '')}.TFrame", background=color)
+                    
+                    # Task title
+                    title_label = ttk.Label(card, text=task.description, font=('TkDefaultFont', 10, 'bold'), wraplength=200)
+                    title_label.pack(anchor=tk.W)
+                    
+                    # Task details
+                    due_text = task.due_date if task.due_date else "No date"
+                    details_label = ttk.Label(card, text=f"Priority: {task.priority} | Due: {due_text}")
+                    details_label.pack(anchor=tk.W, pady=(2, 0))
+                    
+                    # Make card draggable
+                    card.bind("<ButtonPress-1>", lambda e, t=task: self.start_drag(e, t))
+                    card.bind("<B1-Motion>", self.on_drag)
+                    card.bind("<ButtonRelease-1>", self.stop_drag)
+                    
+        except DatabaseError as e:
+            messagebox.showerror("Error", f"Failed to load kanban view: {e}")
+            logger.error(f"Failed to refresh kanban view: {e}")
+
+    def refresh_calendar_view(self):
+        """Refresh calendar view."""
+        pass
+
+    def start_drag(self, event, task):
+        """Start dragging a task card."""
+        self.dragging_task = task
+        self.drag_start_x = event.x_root
+        self.drag_start_y = event.y_root
+        
+        # Create a toplevel window as drag icon
+        self.drag_icon = tk.Toplevel(self.root)
+        self.drag_icon.overrideredirect(True)
+        self.drag_icon.geometry(f"+{event.x_root}+{event.y_root}")
+        
+        label = ttk.Label(self.drag_icon, text=task.description, padding=5, background=Settings.STATUS_COLORS.get(task.status, "#FFFFFF"))
+        label.pack()
+
+    def on_drag(self, event):
+        """Handle drag motion."""
+        if self.drag_icon:
+            x = event.x_root
+            y = event.y_root
+            self.drag_icon.geometry(f"+{x}+{y}")
+
+    def stop_drag(self, event):
+        """Handle drag stop - drop task in new status column."""
+        if self.drag_icon:
+            self.drag_icon.destroy()
+            self.drag_icon = None
+        
+        if not self.dragging_task:
+            return
+        
+        # Find which kanban column we dropped into
+        x = event.x_root
+        y = event.y_root
+        
+        for status, frame in self.kanban_frames.items():
+            frame_x = frame.winfo_rootx()
+            frame_y = frame.winfo_rooty()
+            frame_width = frame.winfo_width()
+            frame_height = frame.winfo_height()
+            
+            if (frame_x <= x <= frame_x + frame_width and
+                frame_y <= y <= frame_y + frame_height):
+                if status != self.dragging_task.status:
+                    try:
+                        self.db.update_task_status(self.dragging_task.id, status)
+                        self.refresh_kanban_view()
+                        self.update_status(f"Task moved to {status}")
+                    except DatabaseError as e:
+                        messagebox.showerror("Error", f"Failed to move task: {e}")
+                break
+        
+        self.dragging_task = None
     
     def update_status_statistics(self):
-        """Update status bar with quick statistics."""
+        """Update status bar with task statistics."""
         try:
-            stats = self.db.get_task_statistics()
-            status_text = f"Active: {stats['active']} | Completed: {stats['completed']}"
-            if stats['overdue'] > 0:
-                status_text += f" | Overdue: {stats['overdue']}"
+            stats = self.db.get_task_status_stats()
+            
+            status_text = " | ".join([f"{k}: {v}" for k, v in stats.items()])
             self.update_status(status_text)
-        except DatabaseError:
-            pass
+        except DatabaseError as e:
+            logger.error(f"Failed to get statistics: {e}")
     
     def export_to_json(self):
         """Export tasks to JSON file."""
@@ -708,15 +918,29 @@ class TaskDialog:
         )
         category_combo.grid(row=2, column=1, pady=5, sticky=tk.EW)
         
+        # Status
+        ttk.Label(frame, text="Status:").grid(row=3, column=0, sticky=tk.W, pady=5)
+        self.status_var = tk.StringVar(
+            value=self.task.status if self.task else "Pending"
+        )
+        status_combo = ttk.Combobox(
+            frame,
+            textvariable=self.status_var,
+            values=Settings.TASK_STATUSES,
+            state="readonly",
+            width=47
+        )
+        status_combo.grid(row=3, column=1, pady=5, sticky=tk.EW)
+        
         # Due Date
-        ttk.Label(frame, text="Due Date (YYYY-MM-DD):").grid(row=3, column=0, sticky=tk.W, pady=5)
+        ttk.Label(frame, text="Due Date (YYYY-MM-DD):").grid(row=4, column=0, sticky=tk.W, pady=5)
         self.due_date_var = tk.StringVar(value=self.task.due_date if self.task and self.task.due_date else "")
         due_date_entry = ttk.Entry(frame, textvariable=self.due_date_var, width=50)
-        due_date_entry.grid(row=3, column=1, pady=5, sticky=tk.EW)
+        due_date_entry.grid(row=4, column=1, pady=5, sticky=tk.EW)
         
         # Buttons
         button_frame = ttk.Frame(frame)
-        button_frame.grid(row=4, column=0, columnspan=2, pady=20)
+        button_frame.grid(row=5, column=0, columnspan=2, pady=20)
         
         ttk.Button(button_frame, text="Save", command=self.save).pack(side=tk.LEFT, padx=5)
         ttk.Button(button_frame, text="Cancel", command=self.dialog.destroy).pack(side=tk.LEFT, padx=5)
@@ -738,6 +962,13 @@ class TaskDialog:
             messagebox.showerror("Validation Error", error)
             return
         
+        # Validate Blocked status cannot have due date
+        status = self.status_var.get()
+        due_date = self.due_date_var.get() if self.due_date_var.get() else None
+        if status == "Blocked" and due_date is not None:
+            messagebox.showerror("Validation Error", "Blocked tasks cannot have a due date")
+            return
+        
         # Create or update task
         try:
             if self.task:
@@ -745,7 +976,8 @@ class TaskDialog:
                 self.task.description = self.description_var.get()
                 self.task.priority = self.priority_var.get()
                 self.task.category = self.category_var.get()
-                self.task.due_date = self.due_date_var.get() if self.due_date_var.get() else None
+                self.task.status = status
+                self.task.due_date = due_date
                 self.result = self.task
             else:
                 # Create new task
@@ -753,7 +985,8 @@ class TaskDialog:
                     description=self.description_var.get(),
                     priority=self.priority_var.get(),
                     category=self.category_var.get(),
-                    due_date=self.due_date_var.get() if self.due_date_var.get() else None
+                    status=status,
+                    due_date=due_date
                 )
             
             self.dialog.destroy()

@@ -26,7 +26,7 @@ class TaskDatabase:
     migrations, and comprehensive error handling.
     """
     
-    VERSION = 2  # Database schema version
+    VERSION = 3  # Database schema version
     
     def __init__(self, db_file: Optional[str] = None):
         """
@@ -127,7 +127,7 @@ class TaskDatabase:
                     priority TEXT DEFAULT 'Medium',
                     category TEXT DEFAULT 'General',
                     due_date TEXT,
-                    completed INTEGER DEFAULT 0,
+                    status TEXT DEFAULT 'Pending',
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL,
                     completed_at TEXT,
@@ -145,7 +145,7 @@ class TaskDatabase:
             
             # Create indexes for better performance
             cursor.execute(
-                "CREATE INDEX IF NOT EXISTS idx_tasks_completed ON tasks(completed)"
+                "CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status)"
             )
             cursor.execute(
                 "CREATE INDEX IF NOT EXISTS idx_tasks_category ON tasks(category)"
@@ -169,6 +169,8 @@ class TaskDatabase:
         
         if from_version < 2:
             self._migrate_v1_to_v2()
+        if from_version < 3:
+            self._migrate_v2_to_v3()
         
         self._set_version(self.VERSION)
     
@@ -228,6 +230,37 @@ class TaskDatabase:
             logger.error(f"Migration failed: {e}")
             raise DatabaseError(f"Migration to v2 failed: {e}")
     
+    def _migrate_v2_to_v3(self):
+        """Migrate from version 2 to version 3 (replace completed with status field)."""
+        try:
+            cursor = self.connection.cursor()
+            
+            # Check if status column exists
+            cursor.execute("PRAGMA table_info(tasks)")
+            columns = [row[1] for row in cursor.fetchall()]
+            
+            if 'status' not in columns:
+                # Add status column
+                cursor.execute("ALTER TABLE tasks ADD COLUMN status TEXT DEFAULT 'Pending'")
+                
+                # Migrate completed values to status
+                cursor.execute(
+                    "UPDATE tasks SET status = 'Completed' WHERE completed = 1"
+                )
+                
+                # Drop old completed column
+                cursor.execute("ALTER TABLE tasks DROP COLUMN completed")
+            
+            # Update indexes
+            cursor.execute("DROP INDEX IF EXISTS idx_tasks_completed")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status)")
+            
+            self.connection.commit()
+            logger.info("Migration to v3 completed")
+        except sqlite3.Error as e:
+            logger.error(f"Migration failed: {e}")
+            raise DatabaseError(f"Migration to v3 failed: {e}")
+    
     @contextmanager
     def transaction(self):
         """Context manager for database transactions."""
@@ -256,18 +289,18 @@ class TaskDatabase:
                 now = datetime.now().isoformat()
                 cursor.execute('''
                     INSERT INTO tasks (
-                        description, priority, category, due_date, 
-                        completed, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
-                ''', (
-                    task.description,
-                    task.priority,
-                    task.category,
-                    task.due_date,
-                    int(task.completed),
-                    now,
-                    now
-                ))
+                    description, priority, category, due_date, 
+                    status, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            ''', (
+                task.description,
+                task.priority,
+                task.category,
+                task.due_date,
+                task.status,
+                now,
+                now
+            ))
                 task_id = cursor.lastrowid
                 logger.info(f"Task created with ID {task_id}")
                 return task_id
@@ -291,14 +324,15 @@ class TaskDatabase:
                 cursor.execute('''
                     UPDATE tasks 
                     SET description = ?, priority = ?, category = ?, 
-                        due_date = ?, completed = ?, updated_at = ?
+                        due_date = ?, status = ?, completed_at = ?, updated_at = ?
                     WHERE id = ?
                 ''', (
                     task.description,
                     task.priority,
                     task.category,
                     task.due_date,
-                    int(task.completed),
+                    task.status,
+                    task.completed_at,
                     datetime.now().isoformat(),
                     task.id
                 ))
@@ -341,24 +375,29 @@ class TaskDatabase:
                 cursor.execute("SELECT * FROM tasks ORDER BY created_at DESC")
             else:
                 cursor.execute(
-                    "SELECT * FROM tasks WHERE completed = 0 ORDER BY created_at DESC"
+                    "SELECT * FROM tasks WHERE status NOT IN ('Completed', 'Archived') ORDER BY created_at DESC"
                 )
             return [Task.from_db_row(tuple(row)) for row in cursor.fetchall()]
         except sqlite3.Error as e:
             logger.error(f"Failed to get tasks: {e}")
             raise DatabaseError(f"Failed to get tasks: {e}")
     
-    def get_completed_tasks(self) -> List[Task]:
-        """Get all completed tasks."""
+    def get_tasks_by_status(self, status: str) -> List[Task]:
+        """Get all tasks with a specific status."""
         try:
             cursor = self.connection.cursor()
             cursor.execute(
-                "SELECT * FROM tasks WHERE completed = 1 ORDER BY completed_at DESC"
+                "SELECT * FROM tasks WHERE status = ? ORDER BY created_at DESC",
+                (status,)
             )
             return [Task.from_db_row(tuple(row)) for row in cursor.fetchall()]
         except sqlite3.Error as e:
-            logger.error(f"Failed to get completed tasks: {e}")
-            raise DatabaseError(f"Failed to get completed tasks: {e}")
+            logger.error(f"Failed to get tasks by status: {e}")
+            raise DatabaseError(f"Failed to get tasks by status: {e}")
+    
+    def get_completed_tasks(self) -> List[Task]:
+        """Get all completed tasks."""
+        return self.get_tasks_by_status("Completed")
     
     def get_tasks_by_category(self, category: str) -> List[Task]:
         """Get all tasks in a specific category."""
@@ -407,39 +446,39 @@ class TaskDatabase:
             logger.error(f"Failed to search tasks: {e}")
             raise DatabaseError(f"Failed to search tasks: {e}")
     
-    def mark_task_complete(self, task_id: int):
-        """Mark a task as completed."""
+    def update_task_status(self, task_id: int, new_status: str, completed_at: Optional[str] = None):
+        """Update task status."""
         try:
             with self.transaction() as conn:
                 cursor = conn.cursor()
-                cursor.execute('''
-                    UPDATE tasks 
-                    SET completed = 1, completed_at = ?, updated_at = ?
-                    WHERE id = ?
-                ''', (datetime.now().isoformat(), datetime.now().isoformat(), task_id))
+                params = []
+                sql_parts = ["status = ?", "updated_at = ?"]
+                params.extend([new_status, datetime.now().isoformat()])
+                
+                if new_status == "Completed":
+                    sql_parts.append("completed_at = ?")
+                    params.append(completed_at or datetime.now().isoformat())
+                elif new_status != "Completed":
+                    sql_parts.append("completed_at = NULL")
+                
+                sql = f"UPDATE tasks SET {', '.join(sql_parts)} WHERE id = ?"
+                params.append(task_id)
+                
+                cursor.execute(sql, params)
                 if cursor.rowcount == 0:
                     raise DatabaseError(f"Task with ID {task_id} not found")
-                logger.info(f"Task {task_id} marked as complete")
+                logger.info(f"Task {task_id} status updated to {new_status}")
         except sqlite3.Error as e:
-            logger.error(f"Failed to mark task complete: {e}")
-            raise DatabaseError(f"Failed to mark task complete: {e}")
+            logger.error(f"Failed to update task status: {e}")
+            raise DatabaseError(f"Failed to update task status: {e}")
+    
+    def mark_task_complete(self, task_id: int):
+        """Mark a task as completed."""
+        self.update_task_status(task_id, "Completed")
     
     def mark_task_incomplete(self, task_id: int):
         """Mark a task as incomplete."""
-        try:
-            with self.transaction() as conn:
-                cursor = conn.cursor()
-                cursor.execute('''
-                    UPDATE tasks 
-                    SET completed = 0, completed_at = NULL, updated_at = ?
-                    WHERE id = ?
-                ''', (datetime.now().isoformat(), task_id))
-                if cursor.rowcount == 0:
-                    raise DatabaseError(f"Task with ID {task_id} not found")
-                logger.info(f"Task {task_id} marked as incomplete")
-        except sqlite3.Error as e:
-            logger.error(f"Failed to mark task incomplete: {e}")
-            raise DatabaseError(f"Failed to mark task incomplete: {e}")
+        self.update_task_status(task_id, "Pending")
     
     def delete_task(self, task_id: int):
         """Delete a task."""
@@ -509,17 +548,29 @@ class TaskDatabase:
             total = cursor.fetchone()[0]
             
             # Completed tasks
-            cursor.execute("SELECT COUNT(*) FROM tasks WHERE completed = 1")
+            cursor.execute("SELECT COUNT(*) FROM tasks WHERE status = 'Completed'")
             completed = cursor.fetchone()[0]
+            
+            # Archived tasks
+            cursor.execute("SELECT COUNT(*) FROM tasks WHERE status = 'Archived'")
+            archived = cursor.fetchone()[0]
             
             # Tasks by priority
             cursor.execute("""
                 SELECT priority, COUNT(*) 
                 FROM tasks 
-                WHERE completed = 0 
+                WHERE status NOT IN ('Completed', 'Archived') 
                 GROUP BY priority
             """)
             by_priority = dict(cursor.fetchall())
+            
+            # Tasks by status
+            cursor.execute("""
+                SELECT status, COUNT(*) 
+                FROM tasks 
+                GROUP BY status
+            """)
+            by_status = dict(cursor.fetchall())
             
             # Tasks by category
             cursor.execute("""
