@@ -386,6 +386,101 @@ class TaskDatabase:
             logger.error(f"Failed to get tasks by priority: {e}")
             raise DatabaseError(f"Failed to get tasks by priority: {e}")
     
+    def get_tasks_by_due_date(self, date_str: str) -> List[Task]:
+        """
+        Get all tasks due on a specific date.
+        
+        Args:
+            date_str: Date in YYYY-MM-DD format
+            
+        Returns:
+            List of Task objects
+        """
+        try:
+            cursor = self.connection.cursor()
+            cursor.execute(
+                "SELECT * FROM tasks WHERE due_date = ? AND completed = 0 ORDER BY priority DESC, created_at DESC",
+                (date_str,)
+            )
+            return [Task.from_db_row(tuple(row)) for row in cursor.fetchall()]
+        except sqlite3.Error as e:
+            logger.error(f"Failed to get tasks by due date: {e}")
+            raise DatabaseError(f"Failed to get tasks by due date: {e}")
+    
+    def get_tasks_by_date_range(self, start_date: str, end_date: str) -> List[Task]:
+        """
+        Get all tasks due within a date range.
+        
+        Args:
+            start_date: Start date in YYYY-MM-DD format
+            end_date: End date in YYYY-MM-DD format
+            
+        Returns:
+            List of Task objects
+        """
+        try:
+            cursor = self.connection.cursor()
+            cursor.execute(
+                """SELECT * FROM tasks 
+                   WHERE due_date IS NOT NULL 
+                   AND due_date >= ? AND due_date <= ? 
+                   AND completed = 0 
+                   ORDER BY due_date ASC, priority DESC, created_at DESC""",
+                (start_date, end_date)
+            )
+            return [Task.from_db_row(tuple(row)) for row in cursor.fetchall()]
+        except sqlite3.Error as e:
+            logger.error(f"Failed to get tasks by date range: {e}")
+            raise DatabaseError(f"Failed to get tasks by date range: {e}")
+    
+    def get_tasks_due_today(self) -> List[Task]:
+        """Get all tasks due today."""
+        try:
+            today = datetime.now().strftime("%Y-%m-%d")
+            return self.get_tasks_by_due_date(today)
+        except Exception as e:
+            logger.error(f"Failed to get tasks due today: {e}")
+            raise DatabaseError(f"Failed to get tasks due today: {e}")
+    
+    def get_tasks_due_this_week(self) -> List[Task]:
+        """Get all tasks due this week (today + 7 days)."""
+        try:
+            from datetime import datetime, timedelta
+            today = datetime.now()
+            start_date = today.strftime("%Y-%m-%d")
+            end_date = (today + timedelta(days=6)).strftime("%Y-%m-%d")
+            return self.get_tasks_by_date_range(start_date, end_date)
+        except Exception as e:
+            logger.error(f"Failed to get tasks due this week: {e}")
+            raise DatabaseError(f"Failed to get tasks due this week: {e}")
+    
+    def get_tasks_due_this_month(self) -> List[Task]:
+        """Get all tasks due this month."""
+        try:
+            from datetime import datetime, timedelta
+            today = datetime.now()
+            start_date = today.replace(day=1).strftime("%Y-%m-%d")
+            if today.month == 12:
+                end_date = today.replace(year=today.year + 1, month=1, day=1) - timedelta(days=1)
+            else:
+                end_date = today.replace(month=today.month + 1, day=1) - timedelta(days=1)
+            return self.get_tasks_by_date_range(start_date, end_date.strftime("%Y-%m-%d"))
+        except Exception as e:
+            logger.error(f"Failed to get tasks due this month: {e}")
+            raise DatabaseError(f"Failed to get tasks due this month: {e}")
+    
+    def get_tasks_without_due_date(self) -> List[Task]:
+        """Get all active tasks without a due date."""
+        try:
+            cursor = self.connection.cursor()
+            cursor.execute(
+                "SELECT * FROM tasks WHERE due_date IS NULL AND completed = 0 ORDER BY priority DESC, created_at DESC"
+            )
+            return [Task.from_db_row(tuple(row)) for row in cursor.fetchall()]
+        except sqlite3.Error as e:
+            logger.error(f"Failed to get tasks without due date: {e}")
+            raise DatabaseError(f"Failed to get tasks without due date: {e}")
+    
     def search_tasks(self, query: str) -> List[Task]:
         """
         Search tasks by description.

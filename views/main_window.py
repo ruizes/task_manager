@@ -4,9 +4,10 @@ Includes task editing, filtering, search, and data export/import.
 """
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
-from datetime import datetime
+from datetime import datetime, timedelta, date
+import calendar
 import logging
-from typing import Optional
+from typing import Optional, Tuple, List
 
 from database import TaskDatabase, DatabaseError
 from models.task import Task
@@ -37,7 +38,12 @@ class TaskManagerApp:
             return
         
         # Current filter state
-        self.current_filter = {"category": None, "priority": None, "search": None}
+        self.current_filter = {"category": None, "priority": None, "search": None, "date": None, "date_range": None}
+        
+        # Calendar view state
+        self.selected_date = datetime.now().strftime("%Y-%m-%d")
+        self.calendar_current_month = datetime.now().month
+        self.calendar_current_year = datetime.now().year
         
         # Setup UI
         self._setup_menu()
@@ -134,6 +140,19 @@ class TaskManagerApp:
         priority_filter.pack(side=tk.LEFT, padx=(0, 20))
         priority_filter.bind("<<ComboboxSelected>>", lambda e: self.apply_filters())
         
+        # Date filter
+        ttk.Label(toolbar, text="Date:").pack(side=tk.LEFT, padx=(20, 5))
+        self.date_filter_var = tk.StringVar(value="All")
+        date_filter = ttk.Combobox(
+            toolbar,
+            textvariable=self.date_filter_var,
+            values=["All", "Today", "This Week", "This Month", "Overdue", "No Due Date", "Custom..."],
+            state="readonly",
+            width=15
+        )
+        date_filter.pack(side=tk.LEFT, padx=(0, 10))
+        date_filter.bind("<<ComboboxSelected>>", lambda e: self.on_date_filter_change())
+        
         # Clear filters button
         ttk.Button(
             toolbar, 
@@ -156,6 +175,11 @@ class TaskManagerApp:
         self.completed_frame = ttk.Frame(self.notebook)
         self.notebook.add(self.completed_frame, text="Completed Tasks")
         self._setup_task_tree(self.completed_frame, "completed")
+        
+        # Calendar view tab
+        self.calendar_frame = ttk.Frame(self.notebook)
+        self.notebook.add(self.calendar_frame, text="Calendar View")
+        self._setup_calendar_view(self.calendar_frame)
         
         # Button frame
         button_frame = ttk.Frame(self.root, padding="5")
@@ -253,6 +277,373 @@ class TaskManagerApp:
         else:
             self.completed_tree = tree
     
+    def _setup_calendar_view(self, parent: ttk.Frame):
+        """Setup calendar view for date-based task management."""
+        # Main layout: left - calendar, right - tasks for selected date
+        paned_window = ttk.PanedWindow(parent, orient=tk.HORIZONTAL)
+        paned_window.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
+        
+        # Left frame: Calendar
+        calendar_frame = ttk.LabelFrame(paned_window, text="Calendar", padding="10")
+        paned_window.add(calendar_frame, weight=1)
+        
+        # Calendar navigation
+        nav_frame = ttk.Frame(calendar_frame)
+        nav_frame.pack(fill=tk.X, pady=(0, 10))
+        
+        ttk.Button(nav_frame, text="<", command=self.prev_month).pack(side=tk.LEFT, padx=5)
+        self.calendar_month_label = ttk.Label(nav_frame, text="", font=("TkDefaultFont", 12, "bold"))
+        self.calendar_month_label.pack(side=tk.LEFT, expand=True)
+        ttk.Button(nav_frame, text=">", command=self.next_month).pack(side=tk.LEFT, padx=5)
+        
+        # Calendar grid
+        self.calendar_buttons = {}
+        self.calendar_grid_frame = ttk.Frame(calendar_frame)
+        self.calendar_grid_frame.pack(fill=tk.BOTH, expand=True)
+        
+        # Day headers
+        days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+        for col, day in enumerate(days):
+            label = ttk.Label(self.calendar_grid_frame, text=day, font=("TkDefaultFont", 9, "bold"), anchor=tk.CENTER)
+            label.grid(row=0, column=col, padx=2, pady=2, sticky="nsew")
+        
+        # Quick date buttons
+        quick_frame = ttk.Frame(calendar_frame)
+        quick_frame.pack(fill=tk.X, pady=(10, 0))
+        
+        ttk.Button(quick_frame, text="Today", command=self.go_to_today).pack(side=tk.LEFT, padx=2, expand=True, fill=tk.X)
+        ttk.Button(quick_frame, text="This Week", command=self.show_this_week).pack(side=tk.LEFT, padx=2, expand=True, fill=tk.X)
+        ttk.Button(quick_frame, text="This Month", command=self.show_this_month).pack(side=tk.LEFT, padx=2, expand=True, fill=tk.X)
+        
+        # Right frame: Tasks for selected date
+        tasks_frame = ttk.LabelFrame(paned_window, text="Tasks", padding="10")
+        paned_window.add(tasks_frame, weight=2)
+        
+        # Selected date label
+        self.selected_date_label = ttk.Label(tasks_frame, text=f"Selected Date: {self.selected_date}", font=("TkDefaultFont", 11))
+        self.selected_date_label.pack(anchor=tk.W, pady=(0, 10))
+        
+        # Tasks list
+        self.calendar_task_tree = ttk.Treeview(
+            tasks_frame,
+            columns=("ID", "Description", "Priority", "Category", "Due Date", "Created"),
+            show="headings",
+            yscrollcommand=lambda *args: calendar_vsb.set(*args),
+            xscrollcommand=lambda *args: calendar_hsb.set(*args)
+        )
+        
+        # Scrollbars for calendar tasks
+        calendar_vsb = ttk.Scrollbar(tasks_frame, orient=tk.VERTICAL, command=self.calendar_task_tree.yview)
+        calendar_hsb = ttk.Scrollbar(tasks_frame, orient=tk.HORIZONTAL, command=self.calendar_task_tree.xview)
+        
+        # Configure columns
+        self.calendar_task_tree.column("ID", width=50, stretch=False)
+        self.calendar_task_tree.column("Description", width=300, stretch=True)
+        self.calendar_task_tree.column("Priority", width=80, stretch=False)
+        self.calendar_task_tree.column("Category", width=100, stretch=False)
+        self.calendar_task_tree.column("Due Date", width=100, stretch=False)
+        self.calendar_task_tree.column("Created", width=150, stretch=False)
+        
+        # Configure headings
+        self.calendar_task_tree.heading("ID", text="ID")
+        self.calendar_task_tree.heading("Description", text="Description")
+        self.calendar_task_tree.heading("Priority", text="Priority")
+        self.calendar_task_tree.heading("Category", text="Category")
+        self.calendar_task_tree.heading("Due Date", text="Due Date")
+        self.calendar_task_tree.heading("Created", text="Created")
+        
+        # Pack the tree and scrollbars
+        self.calendar_task_tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        calendar_vsb.pack(side=tk.RIGHT, fill=tk.Y)
+        
+        # Double-click to edit
+        self.calendar_task_tree.bind("<Double-1>", lambda e: self.edit_calendar_task())
+        
+        # Configure grid for calendar buttons
+        for i in range(7):  # 7 columns
+            self.calendar_grid_frame.columnconfigure(i, weight=1)
+        for i in range(1, 7):  # 6 rows for dates
+            self.calendar_grid_frame.rowconfigure(i, weight=1)
+        
+        # Initialize calendar
+        self.refresh_calendar()
+    
+    def refresh_calendar(self):
+        """Refresh the calendar display."""
+        # Update month/year label
+        month_name = calendar.month_name[self.calendar_current_month]
+        self.calendar_month_label.config(text=f"{month_name} {self.calendar_current_year}")
+        
+        # Clear old buttons
+        for widget in self.calendar_grid_frame.winfo_children():
+            if isinstance(widget, ttk.Button):
+                widget.destroy()
+        
+        # Get calendar data
+        cal = calendar.monthcalendar(self.calendar_current_year, self.calendar_current_month)
+        
+        # Today's date for highlighting
+        today = datetime.now()
+        today_str = today.strftime("%Y-%m-%d")
+        
+        # Create buttons for each day
+        for row_num, week in enumerate(cal, start=1):
+            for col_num, day in enumerate(week):
+                if day == 0:
+                    # Empty day (outside current month)
+                    continue
+                
+                # Create date string
+                date_str = f"{self.calendar_current_year}-{self.calendar_current_month:02d}-{day:02d}"
+                
+                # Count tasks for this date
+                task_count = self._get_task_count_for_date(date_str)
+                
+                # Determine button style
+                is_today = (
+                    today.year == self.calendar_current_year and
+                    today.month == self.calendar_current_month and
+                    today.day == day
+                )
+                is_selected = date_str == self.selected_date
+                
+                # Create button
+                btn = ttk.Button(
+                    self.calendar_grid_frame,
+                    text=f"{day}\n({task_count})" if task_count > 0 else str(day),
+                    command=lambda d=date_str: self.select_calendar_date(d)
+                )
+                btn.grid(row=row_num, column=col_num, padx=2, pady=2, sticky="nsew")
+                
+                # Store reference
+                self.calendar_buttons[date_str] = btn
+    
+    def _get_task_count_for_date(self, date_str: str) -> int:
+        """Get number of tasks due on a specific date."""
+        try:
+            tasks = self.db.get_tasks_by_due_date(date_str)
+            return len(tasks)
+        except:
+            return 0
+    
+    def select_calendar_date(self, date_str: str):
+        """Select a date in the calendar and show its tasks."""
+        self.selected_date = date_str
+        self.selected_date_label.config(text=f"Selected Date: {date_str}")
+        self.refresh_calendar_tasks()
+        self.refresh_calendar()  # Refresh to show selection
+    
+    def refresh_calendar_tasks(self):
+        """Refresh tasks displayed for the selected date."""
+        # Clear existing items
+        for item in self.calendar_task_tree.get_children():
+            self.calendar_task_tree.delete(item)
+        
+        try:
+            # Get tasks for selected date
+            tasks = self.db.get_tasks_by_due_date(self.selected_date)
+            
+            # Populate tree
+            for task in tasks:
+                tags = (task.priority.lower(),)
+                if task.is_overdue():
+                    tags += ("overdue",)
+                
+                created = task.created_at.split('T')[0] if task.created_at else ""
+                due_date = task.due_date if task.due_date else ""
+                
+                self.calendar_task_tree.insert(
+                    "",
+                    tk.END,
+                    values=(
+                        task.id,
+                        task.description,
+                        task.priority,
+                        task.category,
+                        due_date,
+                        created
+                    ),
+                    tags=tags
+                )
+            
+            # Configure tags
+            self.calendar_task_tree.tag_configure("low", background=Settings.PRIORITY_COLORS["Low"])
+            self.calendar_task_tree.tag_configure("medium", background=Settings.PRIORITY_COLORS["Medium"])
+            self.calendar_task_tree.tag_configure("high", background=Settings.PRIORITY_COLORS["High"])
+            self.calendar_task_tree.tag_configure("urgent", background=Settings.PRIORITY_COLORS["Urgent"])
+            self.calendar_task_tree.tag_configure("overdue", foreground="#FF0000", font=("TkDefaultFont", 9, "bold"))
+            
+            self.update_status(f"Showing {len(tasks)} tasks for {self.selected_date}")
+        except DatabaseError as e:
+            logger.error(f"Failed to load calendar tasks: {e}")
+    
+    def prev_month(self):
+        """Go to previous month in calendar."""
+        if self.calendar_current_month == 1:
+            self.calendar_current_month = 12
+            self.calendar_current_year -= 1
+        else:
+            self.calendar_current_month -= 1
+        self.refresh_calendar()
+    
+    def next_month(self):
+        """Go to next month in calendar."""
+        if self.calendar_current_month == 12:
+            self.calendar_current_month = 1
+            self.calendar_current_year += 1
+        else:
+            self.calendar_current_month += 1
+        self.refresh_calendar()
+    
+    def go_to_today(self):
+        """Go to today's date in calendar."""
+        today = datetime.now()
+        self.calendar_current_month = today.month
+        self.calendar_current_year = today.year
+        self.selected_date = today.strftime("%Y-%m-%d")
+        self.selected_date_label.config(text=f"Selected Date: {self.selected_date}")
+        self.refresh_calendar()
+        self.refresh_calendar_tasks()
+    
+    def show_this_week(self):
+        """Show all tasks due this week."""
+        try:
+            tasks = self.db.get_tasks_due_this_week()
+            self._show_tasks_in_calendar_view(tasks, "This Week")
+        except DatabaseError as e:
+            messagebox.showerror("Error", f"Failed to load tasks: {e}")
+    
+    def show_this_month(self):
+        """Show all tasks due this month."""
+        try:
+            tasks = self.db.get_tasks_due_this_month()
+            self._show_tasks_in_calendar_view(tasks, "This Month")
+        except DatabaseError as e:
+            messagebox.showerror("Error", f"Failed to load tasks: {e}")
+    
+    def _show_tasks_in_calendar_view(self, tasks: List[Task], title: str):
+        """Show a list of tasks in the calendar view task list."""
+        self.selected_date_label.config(text=f"Tasks for {title}")
+        
+        # Clear existing items
+        for item in self.calendar_task_tree.get_children():
+            self.calendar_task_tree.delete(item)
+        
+        # Populate tree
+        for task in tasks:
+            tags = (task.priority.lower(),)
+            if task.is_overdue():
+                tags += ("overdue",)
+            
+            created = task.created_at.split('T')[0] if task.created_at else ""
+            due_date = task.due_date if task.due_date else ""
+            
+            self.calendar_task_tree.insert(
+                "",
+                tk.END,
+                values=(
+                    task.id,
+                    task.description,
+                    task.priority,
+                    task.category,
+                    due_date,
+                    created
+                ),
+                tags=tags
+            )
+        
+        # Configure tags
+        self.calendar_task_tree.tag_configure("low", background=Settings.PRIORITY_COLORS["Low"])
+        self.calendar_task_tree.tag_configure("medium", background=Settings.PRIORITY_COLORS["Medium"])
+        self.calendar_task_tree.tag_configure("high", background=Settings.PRIORITY_COLORS["High"])
+        self.calendar_task_tree.tag_configure("urgent", background=Settings.PRIORITY_COLORS["Urgent"])
+        self.calendar_task_tree.tag_configure("overdue", foreground="#FF0000", font=("TkDefaultFont", 9, "bold"))
+        
+        self.update_status(f"Showing {len(tasks)} tasks for {title}")
+    
+    def edit_calendar_task(self):
+        """Edit selected task in calendar view."""
+        selection = self.calendar_task_tree.selection()
+        if not selection:
+            messagebox.showwarning("No Selection", "Please select a task to edit")
+            return
+        
+        item = self.calendar_task_tree.item(selection[0])
+        task_id = int(item['values'][0])
+        
+        try:
+            task = self.db.get_task_by_id(task_id)
+            if not task:
+                messagebox.showerror("Error", "Task not found")
+                return
+            
+            dialog = TaskDialog(self.root, self.db, "Edit Task", task)
+            if dialog.result:
+                self.db.update_task(dialog.result)
+                self.refresh_all()
+                self.refresh_calendar()
+                self.refresh_calendar_tasks()
+                self.update_status(f"Task updated successfully (ID: {task_id})")
+                logger.info(f"Task updated: {task_id}")
+        except DatabaseError as e:
+            messagebox.showerror("Error", f"Failed to edit task: {e}")
+    
+    def on_date_filter_change(self):
+        """Handle date filter selection change."""
+        filter_value = self.date_filter_var.get()
+        
+        if filter_value == "Custom...":
+            self.show_custom_date_dialog()
+        else:
+            self.current_filter["date"] = filter_value
+            self.apply_filters()
+    
+    def show_custom_date_dialog(self):
+        """Show dialog for custom date range selection."""
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Custom Date Range")
+        dialog.transient(self.root)
+        dialog.grab_set()
+        dialog.geometry("400x150")
+        
+        frame = ttk.Frame(dialog, padding="20")
+        frame.pack(fill=tk.BOTH, expand=True)
+        
+        ttk.Label(frame, text="Start Date (YYYY-MM-DD):").grid(row=0, column=0, sticky=tk.W, pady=5)
+        start_date_var = tk.StringVar()
+        ttk.Entry(frame, textvariable=start_date_var, width=20).grid(row=0, column=1, pady=5)
+        
+        ttk.Label(frame, text="End Date (YYYY-MM-DD):").grid(row=1, column=0, sticky=tk.W, pady=5)
+        end_date_var = tk.StringVar()
+        ttk.Entry(frame, textvariable=end_date_var, width=20).grid(row=1, column=1, pady=5)
+        
+        def apply_custom():
+            start = start_date_var.get().strip()
+            end = end_date_var.get().strip()
+            
+            if start and end:
+                # Validate dates
+                for d in [start, end]:
+                    is_valid, error = TaskValidator.validate_date(d)
+                    if not is_valid:
+                        messagebox.showerror("Validation Error", error)
+                        return
+                
+                self.current_filter["date"] = "Custom"
+                self.current_filter["date_range"] = (start, end)
+                dialog.destroy()
+                self.apply_filters()
+            else:
+                messagebox.showwarning("Input Error", "Please enter both start and end dates")
+        
+        button_frame = ttk.Frame(frame)
+        button_frame.grid(row=2, column=0, columnspan=2, pady=15)
+        
+        ttk.Button(button_frame, text="Apply", command=apply_custom).pack(side=tk.LEFT, padx=5)
+        ttk.Button(button_frame, text="Cancel", command=dialog.destroy).pack(side=tk.LEFT, padx=5)
+        
+        dialog.wait_window()
+    
     def _setup_status_bar(self):
         """Setup status bar."""
         self.status_bar = ttk.Label(
@@ -308,6 +699,8 @@ class TaskManagerApp:
         self.refresh_categories()
         self.refresh_active_tasks()
         self.refresh_completed_tasks()
+        self.refresh_calendar()
+        self.refresh_calendar_tasks()
         self.update_status_statistics()
     
     def _populate_tree(self, tree: ttk.Treeview, tasks: list):
@@ -449,6 +842,33 @@ class TaskManagerApp:
             # Apply filters
             filtered_tasks = all_tasks
             
+            # Apply date filter first
+            date_filter = self.current_filter.get("date")
+            if date_filter and date_filter != "All":
+                if date_filter == "Today":
+                    filtered_tasks = [t for t in filtered_tasks if t.due_date == datetime.now().strftime("%Y-%m-%d")]
+                elif date_filter == "This Week":
+                    try:
+                        filtered_tasks = self.db.get_tasks_due_this_week()
+                    except:
+                        pass  # Keep filtered_tasks as is
+                elif date_filter == "This Month":
+                    try:
+                        filtered_tasks = self.db.get_tasks_due_this_month()
+                    except:
+                        pass  # Keep filtered_tasks as is
+                elif date_filter == "Overdue":
+                    filtered_tasks = [t for t in filtered_tasks if t.is_overdue()]
+                elif date_filter == "No Due Date":
+                    filtered_tasks = [t for t in filtered_tasks if not t.due_date]
+                elif date_filter == "Custom" and self.current_filter.get("date_range"):
+                    start_date, end_date = self.current_filter["date_range"]
+                    try:
+                        filtered_tasks = self.db.get_tasks_by_date_range(start_date, end_date)
+                    except:
+                        pass  # Keep filtered_tasks as is
+            
+            # Apply other filters
             if self.current_filter["search"]:
                 search_lower = self.current_filter["search"].lower()
                 filtered_tasks = [
@@ -482,6 +902,9 @@ class TaskManagerApp:
         self.search_var.set("")
         self.category_filter_var.set("All")
         self.priority_filter_var.set("All")
+        self.date_filter_var.set("All")
+        self.current_filter["date"] = None
+        self.current_filter["date_range"] = None
         self.refresh_active_tasks()
         self.update_status("Filters cleared")
     
@@ -505,12 +928,30 @@ class TaskManagerApp:
         try:
             stats = self.db.get_task_statistics()
             
+            # Get date-based statistics
+            try:
+                tasks_today = self.db.get_tasks_due_today()
+                tasks_this_week = self.db.get_tasks_due_this_week()
+                tasks_this_month = self.db.get_tasks_due_this_month()
+                tasks_no_due_date = self.db.get_tasks_without_due_date()
+            except:
+                tasks_today = []
+                tasks_this_week = []
+                tasks_this_month = []
+                tasks_no_due_date = []
+            
             message = f"""Task Statistics:
             
 Total Tasks: {stats['total']}
 Active Tasks: {stats['active']}
 Completed Tasks: {stats['completed']}
 Overdue Tasks: {stats['overdue']}
+
+Date-Based Statistics:
+  Due Today: {len(tasks_today)}
+  Due This Week: {len(tasks_this_week)}
+  Due This Month: {len(tasks_this_month)}
+  No Due Date: {len(tasks_no_due_date)}
 
 Tasks by Priority:
 """
@@ -714,9 +1155,27 @@ class TaskDialog:
         due_date_entry = ttk.Entry(frame, textvariable=self.due_date_var, width=50)
         due_date_entry.grid(row=3, column=1, pady=5, sticky=tk.EW)
         
+        # Date quick select buttons
+        ttk.Label(frame, text="Quick Select:").grid(row=4, column=0, sticky=tk.W, pady=5)
+        quick_date_frame = ttk.Frame(frame)
+        quick_date_frame.grid(row=4, column=1, pady=5, sticky=tk.EW)
+        
+        def set_date(days_offset: int):
+            target_date = datetime.now() + timedelta(days=days_offset)
+            self.due_date_var.set(target_date.strftime("%Y-%m-%d"))
+        
+        def clear_date():
+            self.due_date_var.set("")
+        
+        ttk.Button(quick_date_frame, text="Today", command=lambda: set_date(0)).pack(side=tk.LEFT, padx=2)
+        ttk.Button(quick_date_frame, text="Tomorrow", command=lambda: set_date(1)).pack(side=tk.LEFT, padx=2)
+        ttk.Button(quick_date_frame, text="Next Week", command=lambda: set_date(7)).pack(side=tk.LEFT, padx=2)
+        ttk.Button(quick_date_frame, text="Next Month", command=lambda: set_date(30)).pack(side=tk.LEFT, padx=2)
+        ttk.Button(quick_date_frame, text="Clear", command=clear_date).pack(side=tk.LEFT, padx=2)
+        
         # Buttons
         button_frame = ttk.Frame(frame)
-        button_frame.grid(row=4, column=0, columnspan=2, pady=20)
+        button_frame.grid(row=5, column=0, columnspan=2, pady=20)
         
         ttk.Button(button_frame, text="Save", command=self.save).pack(side=tk.LEFT, padx=5)
         ttk.Button(button_frame, text="Cancel", command=self.dialog.destroy).pack(side=tk.LEFT, padx=5)
