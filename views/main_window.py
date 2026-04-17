@@ -27,6 +27,10 @@ class TaskManagerApp:
         self.root.title("Task Manager Pro")
         self.root.geometry(f"{Settings.WINDOW_WIDTH}x{Settings.WINDOW_HEIGHT}")
         
+        # Current theme state
+        self.current_theme = Settings.THEME
+        self.style = ttk.Style()
+        
         # Initialize database
         try:
             self.db = TaskDatabase(db_file)
@@ -38,6 +42,9 @@ class TaskManagerApp:
         
         # Current filter state
         self.current_filter = {"category": None, "priority": None, "search": None}
+        
+        # Apply initial theme
+        self._apply_theme(self.current_theme)
         
         # Setup UI
         self._setup_menu()
@@ -90,6 +97,25 @@ class TaskManagerApp:
         menubar.add_cascade(label="View", menu=view_menu)
         view_menu.add_command(label="Refresh", command=self.refresh_all, accelerator="F5")
         view_menu.add_command(label="Statistics", command=self.show_statistics)
+        view_menu.add_separator()
+        
+        # Theme submenu
+        theme_menu = tk.Menu(view_menu, tearoff=0)
+        view_menu.add_cascade(label="Theme", menu=theme_menu)
+        
+        self.theme_var = tk.StringVar(value=self.current_theme)
+        theme_menu.add_radiobutton(
+            label="☀ Light Mode", 
+            variable=self.theme_var, 
+            value="light",
+            command=lambda: self.set_theme("light")
+        )
+        theme_menu.add_radiobutton(
+            label="🌙 Dark Mode", 
+            variable=self.theme_var, 
+            value="dark",
+            command=lambda: self.set_theme("dark")
+        )
         
         # Keyboard shortcuts
         self.root.bind("<Control-n>", lambda e: self.add_task())
@@ -258,8 +284,7 @@ class TaskManagerApp:
         self.status_bar = ttk.Label(
             self.root, 
             text="Ready", 
-            relief=tk.SUNKEN, 
-            anchor=tk.W
+            style="Status.TLabel"
         )
         self.status_bar.pack(side=tk.BOTTOM, fill=tk.X)
     
@@ -267,6 +292,88 @@ class TaskManagerApp:
         """Update status bar message."""
         self.status_bar.config(text=message)
         self.root.update_idletasks()
+    
+    def _apply_theme(self, theme_name: str):
+        """Apply theme colors to UI elements."""
+        if theme_name not in Settings.THEMES:
+            theme_name = "light"
+        
+        theme = Settings.THEMES[theme_name]
+        self.current_theme = theme_name
+        
+        self.style.configure(".", background=theme["bg"], foreground=theme["fg"])
+        
+        self.style.configure("TFrame", background=theme["bg"])
+        self.style.configure("TLabel", background=theme["bg"], foreground=theme["fg"])
+        self.style.configure("TButton", background=theme["bg_secondary"], foreground=theme["fg"])
+        self.style.configure("TEntry", fieldbackground=theme["bg_secondary"], foreground=theme["fg"])
+        self.style.configure("TCombobox", fieldbackground=theme["bg_secondary"], foreground=theme["fg"])
+        self.style.configure("TLabelframe", background=theme["bg"])
+        self.style.configure("TLabelframe.Label", background=theme["bg"], foreground=theme["fg"])
+        
+        self.style.configure("Treeview", 
+            background=theme["bg_secondary"],
+            foreground=theme["fg"],
+            fieldbackground=theme["bg_secondary"],
+            bordercolor=theme["border"],
+            lightcolor=theme["border"],
+            darkcolor=theme["border"]
+        )
+        self.style.configure("Treeview.Heading", 
+            background=theme["bg_highlight"],
+            foreground=theme["fg"]
+        )
+        self.style.map("Treeview",
+            background=[("selected", theme["selection_bg"])],
+            foreground=[("selected", theme["selection_fg"])]
+        )
+        
+        self.style.configure("TNotebook", background=theme["bg"], bordercolor=theme["border"])
+        self.style.configure("TNotebook.Tab", 
+            background=theme["bg_secondary"],
+            foreground=theme["fg"]
+        )
+        self.style.map("TNotebook.Tab",
+            background=[("selected", theme["bg"])],
+            foreground=[("selected", theme["fg"])]
+        )
+        
+        self.style.configure("TScrollbar", 
+            background=theme["bg_secondary"],
+            troughcolor=theme["bg"],
+            bordercolor=theme["border"],
+            arrowcolor=theme["fg"]
+        )
+        
+        self.style.configure("Status.TLabel", 
+            background=theme["bg_secondary"],
+            foreground=theme["fg_secondary"],
+            relief=tk.SUNKEN,
+            anchor=tk.W
+        )
+        
+        self.root.configure(background=theme["bg"])
+    
+    def _update_widgets_theme(self):
+        """Update existing widgets to match current theme."""
+        theme = Settings.THEMES[self.current_theme]
+        
+        self.root.configure(background=theme["bg"])
+        
+        if hasattr(self, 'status_bar'):
+            self.status_bar.configure(style="Status.TLabel")
+        
+        self.refresh_all()
+    
+    def set_theme(self, theme_name: str):
+        """Switch to a different theme."""
+        if theme_name == self.current_theme:
+            return
+        
+        logger.info(f"Switching theme to: {theme_name}")
+        self._apply_theme(theme_name)
+        self._update_widgets_theme()
+        self.update_status(f"Switched to {Settings.THEMES[theme_name]['name']}")
     
     def refresh_categories(self):
         """Refresh category filter dropdown."""
@@ -337,11 +444,11 @@ class TaskManagerApp:
             )
         
         # Configure tags for color coding
-        tree.tag_configure("low", background=Settings.PRIORITY_COLORS["Low"])
-        tree.tag_configure("medium", background=Settings.PRIORITY_COLORS["Medium"])
-        tree.tag_configure("high", background=Settings.PRIORITY_COLORS["High"])
-        tree.tag_configure("urgent", background=Settings.PRIORITY_COLORS["Urgent"])
-        tree.tag_configure("overdue", foreground="#FF0000", font=("TkDefaultFont", 9, "bold"))
+        tree.tag_configure("low", background=Settings.PRIORITY_COLORS["Low"], foreground="#000000")
+        tree.tag_configure("medium", background=Settings.PRIORITY_COLORS["Medium"], foreground="#000000")
+        tree.tag_configure("high", background=Settings.PRIORITY_COLORS["High"], foreground="#000000")
+        tree.tag_configure("urgent", background=Settings.PRIORITY_COLORS["Urgent"], foreground="#FFFFFF")
+        tree.tag_configure("overdue", foreground="#FF4444", font=("TkDefaultFont", 9, "bold"))
     
     def get_selected_task_id(self) -> Optional[int]:
         """Get ID of currently selected task."""
