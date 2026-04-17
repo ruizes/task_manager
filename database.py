@@ -26,7 +26,7 @@ class TaskDatabase:
     migrations, and comprehensive error handling.
     """
     
-    VERSION = 2  # Database schema version
+    VERSION = 3  # Database schema version (updated for task types)
     
     def __init__(self, db_file: Optional[str] = None):
         """
@@ -106,7 +106,7 @@ class TaskDatabase:
             raise DatabaseError(f"Version update failed: {e}")
     
     def _create_initial_schema(self):
-        """Create initial database schema."""
+        """Create initial database schema (version 3)."""
         try:
             cursor = self.connection.cursor()
             
@@ -119,7 +119,7 @@ class TaskDatabase:
                 )
             ''')
             
-            # Tasks table with enhanced fields
+            # Tasks table with enhanced fields including task types
             cursor.execute('''
                 CREATE TABLE IF NOT EXISTS tasks (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -131,6 +131,12 @@ class TaskDatabase:
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL,
                     completed_at TEXT,
+                    task_type TEXT DEFAULT 'Normal',
+                    recurring_pattern TEXT,
+                    recurring_days TEXT,
+                    recurring_interval INTEGER DEFAULT 1,
+                    recurring_end_date TEXT,
+                    last_occurrence_date TEXT,
                     FOREIGN KEY (category) REFERENCES categories(name)
                         ON UPDATE CASCADE
                         ON DELETE SET DEFAULT
@@ -156,9 +162,12 @@ class TaskDatabase:
             cursor.execute(
                 "CREATE INDEX IF NOT EXISTS idx_tasks_priority ON tasks(priority)"
             )
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_tasks_task_type ON tasks(task_type)"
+            )
             
             self.connection.commit()
-            logger.info("Initial database schema created")
+            logger.info("Initial database schema (v3) created")
         except sqlite3.Error as e:
             logger.error(f"Failed to create initial schema: {e}")
             raise DatabaseError(f"Schema creation failed: {e}")
@@ -169,6 +178,9 @@ class TaskDatabase:
         
         if from_version < 2:
             self._migrate_v1_to_v2()
+        
+        if from_version < 3:
+            self._migrate_v2_to_v3()
         
         self._set_version(self.VERSION)
     
@@ -228,6 +240,43 @@ class TaskDatabase:
             logger.error(f"Migration failed: {e}")
             raise DatabaseError(f"Migration to v2 failed: {e}")
     
+    def _migrate_v2_to_v3(self):
+        """Migrate from version 2 to version 3 (add task type fields)."""
+        try:
+            cursor = self.connection.cursor()
+            
+            # Check if tasks table exists
+            cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='tasks'")
+            if cursor.fetchone():
+                # Get existing columns
+                cursor.execute("PRAGMA table_info(tasks)")
+                columns = [row[1] for row in cursor.fetchall()]
+                
+                # Add new task type columns if they don't exist
+                if 'task_type' not in columns:
+                    cursor.execute("ALTER TABLE tasks ADD COLUMN task_type TEXT DEFAULT 'Normal'")
+                if 'recurring_pattern' not in columns:
+                    cursor.execute("ALTER TABLE tasks ADD COLUMN recurring_pattern TEXT")
+                if 'recurring_days' not in columns:
+                    cursor.execute("ALTER TABLE tasks ADD COLUMN recurring_days TEXT")
+                if 'recurring_interval' not in columns:
+                    cursor.execute("ALTER TABLE tasks ADD COLUMN recurring_interval INTEGER DEFAULT 1")
+                if 'recurring_end_date' not in columns:
+                    cursor.execute("ALTER TABLE tasks ADD COLUMN recurring_end_date TEXT")
+                if 'last_occurrence_date' not in columns:
+                    cursor.execute("ALTER TABLE tasks ADD COLUMN last_occurrence_date TEXT")
+                
+                # Create index for task_type
+                cursor.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_tasks_task_type ON tasks(task_type)"
+                )
+            
+            self.connection.commit()
+            logger.info("Migration to v3 completed (task types added)")
+        except sqlite3.Error as e:
+            logger.error(f"Migration to v3 failed: {e}")
+            raise DatabaseError(f"Migration to v3 failed: {e}")
+    
     @contextmanager
     def transaction(self):
         """Context manager for database transactions."""
@@ -257,8 +306,10 @@ class TaskDatabase:
                 cursor.execute('''
                     INSERT INTO tasks (
                         description, priority, category, due_date, 
-                        completed, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                        completed, created_at, updated_at,
+                        task_type, recurring_pattern, recurring_days,
+                        recurring_interval, recurring_end_date, last_occurrence_date
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ''', (
                     task.description,
                     task.priority,
@@ -266,7 +317,13 @@ class TaskDatabase:
                     task.due_date,
                     int(task.completed),
                     now,
-                    now
+                    now,
+                    task.task_type,
+                    task.recurring_pattern,
+                    task.recurring_days,
+                    task.recurring_interval,
+                    task.recurring_end_date,
+                    task.last_occurrence_date
                 ))
                 task_id = cursor.lastrowid
                 logger.info(f"Task created with ID {task_id}")
@@ -291,7 +348,9 @@ class TaskDatabase:
                 cursor.execute('''
                     UPDATE tasks 
                     SET description = ?, priority = ?, category = ?, 
-                        due_date = ?, completed = ?, updated_at = ?
+                        due_date = ?, completed = ?, updated_at = ?,
+                        task_type = ?, recurring_pattern = ?, recurring_days = ?,
+                        recurring_interval = ?, recurring_end_date = ?, last_occurrence_date = ?
                     WHERE id = ?
                 ''', (
                     task.description,
@@ -300,6 +359,12 @@ class TaskDatabase:
                     task.due_date,
                     int(task.completed),
                     datetime.now().isoformat(),
+                    task.task_type,
+                    task.recurring_pattern,
+                    task.recurring_days,
+                    task.recurring_interval,
+                    task.recurring_end_date,
+                    task.last_occurrence_date,
                     task.id
                 ))
                 if cursor.rowcount == 0:
@@ -386,6 +451,43 @@ class TaskDatabase:
             logger.error(f"Failed to get tasks by priority: {e}")
             raise DatabaseError(f"Failed to get tasks by priority: {e}")
     
+    def get_tasks_by_type(self, task_type: str) -> List[Task]:
+        """Get all tasks of a specific type."""
+        try:
+            cursor = self.connection.cursor()
+            cursor.execute(
+                "SELECT * FROM tasks WHERE task_type = ? AND completed = 0 ORDER BY created_at DESC",
+                (task_type,)
+            )
+            return [Task.from_db_row(tuple(row)) for row in cursor.fetchall()]
+        except sqlite3.Error as e:
+            logger.error(f"Failed to get tasks by type: {e}")
+            raise DatabaseError(f"Failed to get tasks by type: {e}")
+    
+    def get_recurring_tasks(self) -> List[Task]:
+        """Get all active recurring tasks."""
+        try:
+            cursor = self.connection.cursor()
+            cursor.execute(
+                "SELECT * FROM tasks WHERE task_type = 'Recurring' AND completed = 0 ORDER BY created_at DESC"
+            )
+            return [Task.from_db_row(tuple(row)) for row in cursor.fetchall()]
+        except sqlite3.Error as e:
+            logger.error(f"Failed to get recurring tasks: {e}")
+            raise DatabaseError(f"Failed to get recurring tasks: {e}")
+    
+    def get_weekend_tasks(self) -> List[Task]:
+        """Get all active weekend tasks."""
+        try:
+            cursor = self.connection.cursor()
+            cursor.execute(
+                "SELECT * FROM tasks WHERE task_type = 'Weekend' AND completed = 0 ORDER BY created_at DESC"
+            )
+            return [Task.from_db_row(tuple(row)) for row in cursor.fetchall()]
+        except sqlite3.Error as e:
+            logger.error(f"Failed to get weekend tasks: {e}")
+            raise DatabaseError(f"Failed to get weekend tasks: {e}")
+    
     def search_tasks(self, query: str) -> List[Task]:
         """
         Search tasks by description.
@@ -408,8 +510,12 @@ class TaskDatabase:
             raise DatabaseError(f"Failed to search tasks: {e}")
     
     def mark_task_complete(self, task_id: int):
-        """Mark a task as completed."""
+        """Mark a task as completed. For recurring tasks, generate next occurrence."""
         try:
+            task = self.get_task_by_id(task_id)
+            if not task:
+                raise DatabaseError(f"Task with ID {task_id} not found")
+            
             with self.transaction() as conn:
                 cursor = conn.cursor()
                 cursor.execute('''
@@ -420,6 +526,14 @@ class TaskDatabase:
                 if cursor.rowcount == 0:
                     raise DatabaseError(f"Task with ID {task_id} not found")
                 logger.info(f"Task {task_id} marked as complete")
+            
+            # For recurring tasks, generate next occurrence
+            if task.is_recurring() and task.should_generate_next_occurrence():
+                next_task = task.generate_next_occurrence()
+                if next_task:
+                    self.insert_task(next_task)
+                    logger.info(f"Generated next occurrence for recurring task {task_id}")
+                    
         except sqlite3.Error as e:
             logger.error(f"Failed to mark task complete: {e}")
             raise DatabaseError(f"Failed to mark task complete: {e}")
@@ -530,6 +644,15 @@ class TaskDatabase:
             """)
             by_category = dict(cursor.fetchall())
             
+            # Tasks by type
+            cursor.execute("""
+                SELECT task_type, COUNT(*) 
+                FROM tasks 
+                WHERE completed = 0 
+                GROUP BY task_type
+            """)
+            by_type = dict(cursor.fetchall())
+            
             # Overdue tasks
             cursor.execute("""
                 SELECT COUNT(*) 
@@ -540,13 +663,27 @@ class TaskDatabase:
             """)
             overdue = cursor.fetchone()[0]
             
+            # Recurring and weekend task counts
+            cursor.execute("""
+                SELECT COUNT(*) FROM tasks WHERE task_type = 'Recurring' AND completed = 0
+            """)
+            recurring_count = cursor.fetchone()[0]
+            
+            cursor.execute("""
+                SELECT COUNT(*) FROM tasks WHERE task_type = 'Weekend' AND completed = 0
+            """)
+            weekend_count = cursor.fetchone()[0]
+            
             return {
                 'total': total,
                 'completed': completed,
                 'active': total - completed,
                 'by_priority': by_priority,
                 'by_category': by_category,
-                'overdue': overdue
+                'by_type': by_type,
+                'overdue': overdue,
+                'recurring_count': recurring_count,
+                'weekend_count': weekend_count
             }
         except sqlite3.Error as e:
             logger.error(f"Failed to get statistics: {e}")

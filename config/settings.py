@@ -41,6 +41,25 @@ class Settings:
         "Urgent": "#FF6B6B"     # Red
     }
     
+    # Task types
+    TASK_TYPES = ["Normal", "Recurring", "Weekend"]
+    DEFAULT_TASK_TYPE = "Normal"
+    
+    # Recurring patterns
+    RECURRING_PATTERNS = ["Daily", "Weekly", "Biweekly", "Monthly", "Yearly"]
+    DEFAULT_RECURRING_PATTERN = "Daily"
+    
+    # Days of week for weekly patterns
+    DAYS_OF_WEEK = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+    WEEKEND_DAYS = ["Saturday", "Sunday"]
+    
+    # Task type colors for UI
+    TASK_TYPE_COLORS = {
+        "Normal": "#E0E0E0",        # Light gray
+        "Recurring": "#87CEEB",      # Sky blue
+        "Weekend": "#98FB98"         # Pale green
+    }
+    
     # Export settings
     EXPORT_DIR = DATA_DIR / "exports"
     BACKUP_DIR = DATA_DIR / "backups"

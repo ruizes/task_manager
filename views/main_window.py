@@ -1,12 +1,13 @@
 """
 Enhanced Task Manager UI with modern design and advanced features.
-Includes task editing, filtering, search, and data export/import.
+Includes task editing, filtering, search, data export/import, and task type support.
 """
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 from datetime import datetime
 import logging
-from typing import Optional
+import json
+from typing import Optional, List
 
 from database import TaskDatabase, DatabaseError
 from models.task import Task
@@ -37,7 +38,7 @@ class TaskManagerApp:
             return
         
         # Current filter state
-        self.current_filter = {"category": None, "priority": None, "search": None}
+        self.current_filter = {"category": None, "priority": None, "search": None, "task_type": None}
         
         # Setup UI
         self._setup_menu()
@@ -106,8 +107,8 @@ class TaskManagerApp:
         ttk.Label(toolbar, text="Search:").pack(side=tk.LEFT, padx=(0, 5))
         self.search_var = tk.StringVar()
         self.search_var.trace('w', lambda *args: self.apply_filters())
-        search_entry = ttk.Entry(toolbar, textvariable=self.search_var, width=30)
-        search_entry.pack(side=tk.LEFT, padx=(0, 20))
+        search_entry = ttk.Entry(toolbar, textvariable=self.search_var, width=25)
+        search_entry.pack(side=tk.LEFT, padx=(0, 15))
         
         # Category filter
         ttk.Label(toolbar, text="Category:").pack(side=tk.LEFT, padx=(0, 5))
@@ -116,9 +117,9 @@ class TaskManagerApp:
             toolbar, 
             textvariable=self.category_filter_var, 
             state="readonly",
-            width=15
+            width=12
         )
-        self.category_filter.pack(side=tk.LEFT, padx=(0, 20))
+        self.category_filter.pack(side=tk.LEFT, padx=(0, 15))
         self.category_filter.bind("<<ComboboxSelected>>", lambda e: self.apply_filters())
         
         # Priority filter
@@ -129,10 +130,23 @@ class TaskManagerApp:
             textvariable=self.priority_filter_var,
             values=["All"] + Settings.PRIORITY_LEVELS,
             state="readonly",
-            width=15
+            width=10
         )
-        priority_filter.pack(side=tk.LEFT, padx=(0, 20))
+        priority_filter.pack(side=tk.LEFT, padx=(0, 15))
         priority_filter.bind("<<ComboboxSelected>>", lambda e: self.apply_filters())
+        
+        # Task type filter
+        ttk.Label(toolbar, text="Type:").pack(side=tk.LEFT, padx=(0, 5))
+        self.task_type_filter_var = tk.StringVar(value="All")
+        task_type_filter = ttk.Combobox(
+            toolbar,
+            textvariable=self.task_type_filter_var,
+            values=["All"] + Settings.TASK_TYPES,
+            state="readonly",
+            width=10
+        )
+        task_type_filter.pack(side=tk.LEFT, padx=(0, 15))
+        task_type_filter.bind("<<ComboboxSelected>>", lambda e: self.apply_filters())
         
         # Clear filters button
         ttk.Button(
@@ -211,8 +225,8 @@ class TaskManagerApp:
         hsb = ttk.Scrollbar(tree_frame, orient="horizontal")
         hsb.pack(side=tk.BOTTOM, fill=tk.X)
         
-        # Treeview
-        columns = ("ID", "Description", "Priority", "Category", "Due Date", "Created")
+        # Treeview with task type column
+        columns = ("ID", "Description", "Priority", "Category", "Type", "Due Date", "Created")
         tree = ttk.Treeview(
             tree_frame,
             columns=columns,
@@ -227,9 +241,10 @@ class TaskManagerApp:
         # Configure columns
         tree.column("#0", width=30, stretch=False)
         tree.column("ID", width=50, stretch=False)
-        tree.column("Description", width=300, stretch=True)
+        tree.column("Description", width=280, stretch=True)
         tree.column("Priority", width=80, stretch=False)
         tree.column("Category", width=100, stretch=False)
+        tree.column("Type", width=90, stretch=False)
         tree.column("Due Date", width=100, stretch=False)
         tree.column("Created", width=150, stretch=False)
         
@@ -239,6 +254,7 @@ class TaskManagerApp:
         tree.heading("Description", text="Description", command=lambda: self.sort_column(tree, "Description", False))
         tree.heading("Priority", text="Priority", command=lambda: self.sort_column(tree, "Priority", False))
         tree.heading("Category", text="Category", command=lambda: self.sort_column(tree, "Category", False))
+        tree.heading("Type", text="Type", command=lambda: self.sort_column(tree, "Type", False))
         tree.heading("Due Date", text="Due Date", command=lambda: self.sort_column(tree, "Due Date", False))
         tree.heading("Created", text="Created", command=lambda: self.sort_column(tree, "Created", False))
         
@@ -313,14 +329,23 @@ class TaskManagerApp:
     def _populate_tree(self, tree: ttk.Treeview, tasks: list):
         """Populate treeview with tasks."""
         for task in tasks:
-            # Determine row color based on priority
+            # Determine row color based on priority and task type
             tags = (task.priority.lower(),)
             if task.is_overdue():
                 tags += ("overdue",)
+            if task.is_recurring():
+                tags += ("recurring",)
+            elif task.is_weekend_task():
+                tags += ("weekend",)
             
             # Format dates
             created = task.created_at.split('T')[0] if task.created_at else ""
             due_date = task.due_date if task.due_date else ""
+            
+            # Task type display
+            task_type_display = task.task_type
+            if task.is_recurring() and task.recurring_pattern:
+                task_type_display = f"{task.task_type} ({task.recurring_pattern})"
             
             tree.insert(
                 "",
@@ -330,6 +355,7 @@ class TaskManagerApp:
                     task.description,
                     task.priority,
                     task.category,
+                    task_type_display,
                     due_date,
                     created
                 ),
@@ -342,6 +368,8 @@ class TaskManagerApp:
         tree.tag_configure("high", background=Settings.PRIORITY_COLORS["High"])
         tree.tag_configure("urgent", background=Settings.PRIORITY_COLORS["Urgent"])
         tree.tag_configure("overdue", foreground="#FF0000", font=("TkDefaultFont", 9, "bold"))
+        tree.tag_configure("recurring", foreground="#0066CC")
+        tree.tag_configure("weekend", foreground="#008000")
     
     def get_selected_task_id(self) -> Optional[int]:
         """Get ID of currently selected task."""
@@ -441,6 +469,7 @@ class TaskManagerApp:
         self.current_filter["search"] = self.search_var.get()
         self.current_filter["category"] = self.category_filter_var.get()
         self.current_filter["priority"] = self.priority_filter_var.get()
+        self.current_filter["task_type"] = self.task_type_filter_var.get()
         
         # Get all tasks
         try:
@@ -468,6 +497,12 @@ class TaskManagerApp:
                     if t.priority == self.current_filter["priority"]
                 ]
             
+            if self.current_filter["task_type"] and self.current_filter["task_type"] != "All":
+                filtered_tasks = [
+                    t for t in filtered_tasks 
+                    if t.task_type == self.current_filter["task_type"]
+                ]
+            
             # Update tree
             for item in self.active_tree.get_children():
                 self.active_tree.delete(item)
@@ -482,6 +517,7 @@ class TaskManagerApp:
         self.search_var.set("")
         self.category_filter_var.set("All")
         self.priority_filter_var.set("All")
+        self.task_type_filter_var.set("All")
         self.refresh_active_tasks()
         self.update_status("Filters cleared")
     
@@ -522,6 +558,14 @@ Tasks by Priority:
             for category, count in stats['by_category'].items():
                 message += f"  {category}: {count}\n"
             
+            message += "\nTasks by Type:\n"
+            for task_type in Settings.TASK_TYPES:
+                count = stats['by_type'].get(task_type, 0)
+                message += f"  {task_type}: {count}\n"
+            
+            message += f"\nRecurring Tasks: {stats.get('recurring_count', 0)}"
+            message += f"\nWeekend Tasks: {stats.get('weekend_count', 0)}"
+            
             messagebox.showinfo("Task Statistics", message)
         except DatabaseError as e:
             messagebox.showerror("Error", f"Failed to get statistics: {e}")
@@ -533,6 +577,8 @@ Tasks by Priority:
             status_text = f"Active: {stats['active']} | Completed: {stats['completed']}"
             if stats['overdue'] > 0:
                 status_text += f" | Overdue: {stats['overdue']}"
+            if stats.get('recurring_count', 0) > 0:
+                status_text += f" | Recurring: {stats['recurring_count']}"
             self.update_status(status_text)
         except DatabaseError:
             pass
@@ -644,7 +690,7 @@ Tasks by Priority:
 
 
 class TaskDialog:
-    """Dialog for adding/editing tasks."""
+    """Dialog for adding/editing tasks with task type support."""
     
     def __init__(self, parent: tk.Tk, db: TaskDatabase, title: str, task: Optional[Task] = None):
         """Initialize task dialog."""
@@ -659,7 +705,7 @@ class TaskDialog:
         self.dialog.grab_set()
         
         # Center dialog
-        self.dialog.geometry("500x400")
+        self.dialog.geometry("550x550")
         
         # Setup form
         self._setup_form()
@@ -669,14 +715,33 @@ class TaskDialog:
     
     def _setup_form(self):
         """Setup form fields."""
-        frame = ttk.Frame(self.dialog, padding="20")
+        # Create main canvas with scrollbar for larger forms
+        main_frame = ttk.Frame(self.dialog, padding="10")
+        main_frame.pack(fill=tk.BOTH, expand=True)
+        
+        canvas = tk.Canvas(main_frame)
+        scrollbar = ttk.Scrollbar(main_frame, orient="vertical", command=canvas.yview)
+        scrollable_frame = ttk.Frame(canvas)
+        
+        scrollable_frame.bind(
+            "<Configure>",
+            lambda e: canvas.configure(scrollregion=canvas.bbox("all"))
+        )
+        
+        canvas.create_window((0, 0), window=scrollable_frame, anchor="nw")
+        canvas.configure(yscrollcommand=scrollbar.set)
+        
+        canvas.pack(side="left", fill="both", expand=True)
+        scrollbar.pack(side="right", fill="y")
+        
+        frame = ttk.Frame(scrollable_frame, padding="10")
         frame.pack(fill=tk.BOTH, expand=True)
         
         # Description
         ttk.Label(frame, text="Description:").grid(row=0, column=0, sticky=tk.W, pady=5)
         self.description_var = tk.StringVar(value=self.task.description if self.task else "")
         description_entry = ttk.Entry(frame, textvariable=self.description_var, width=50)
-        description_entry.grid(row=0, column=1, pady=5, sticky=tk.EW)
+        description_entry.grid(row=0, column=1, pady=5, sticky=tk.EW, columnspan=2)
         description_entry.focus()
         
         # Priority
@@ -691,7 +756,7 @@ class TaskDialog:
             state="readonly",
             width=47
         )
-        priority_combo.grid(row=1, column=1, pady=5, sticky=tk.EW)
+        priority_combo.grid(row=1, column=1, pady=5, sticky=tk.EW, columnspan=2)
         
         # Category
         ttk.Label(frame, text="Category:").grid(row=2, column=0, sticky=tk.W, pady=5)
@@ -706,23 +771,153 @@ class TaskDialog:
             values=category_names,
             width=47
         )
-        category_combo.grid(row=2, column=1, pady=5, sticky=tk.EW)
+        category_combo.grid(row=2, column=1, pady=5, sticky=tk.EW, columnspan=2)
         
         # Due Date
         ttk.Label(frame, text="Due Date (YYYY-MM-DD):").grid(row=3, column=0, sticky=tk.W, pady=5)
         self.due_date_var = tk.StringVar(value=self.task.due_date if self.task and self.task.due_date else "")
         due_date_entry = ttk.Entry(frame, textvariable=self.due_date_var, width=50)
-        due_date_entry.grid(row=3, column=1, pady=5, sticky=tk.EW)
+        due_date_entry.grid(row=3, column=1, pady=5, sticky=tk.EW, columnspan=2)
+        
+        # Separator
+        ttk.Separator(frame, orient='horizontal').grid(row=4, column=0, columnspan=3, sticky='ew', pady=10)
+        
+        # Task Type
+        ttk.Label(frame, text="Task Type:").grid(row=5, column=0, sticky=tk.W, pady=5)
+        self.task_type_var = tk.StringVar(
+            value=self.task.task_type if self.task else Settings.DEFAULT_TASK_TYPE
+        )
+        task_type_combo = ttk.Combobox(
+            frame,
+            textvariable=self.task_type_var,
+            values=Settings.TASK_TYPES,
+            state="readonly",
+            width=47
+        )
+        task_type_combo.grid(row=5, column=1, pady=5, sticky=tk.EW, columnspan=2)
+        task_type_combo.bind("<<ComboboxSelected>>", self._on_task_type_change)
+        
+        # Recurring Pattern (only visible when task type is Recurring)
+        self.recurring_frame = ttk.LabelFrame(frame, text="Recurring Settings", padding="10")
+        self.recurring_frame.grid(row=6, column=0, columnspan=3, pady=10, sticky=tk.EW)
+        
+        # Recurring Pattern
+        ttk.Label(self.recurring_frame, text="Pattern:").grid(row=0, column=0, sticky=tk.W, pady=5)
+        self.recurring_pattern_var = tk.StringVar(
+            value=self.task.recurring_pattern if self.task and self.task.recurring_pattern else Settings.DEFAULT_RECURRING_PATTERN
+        )
+        recurring_pattern_combo = ttk.Combobox(
+            self.recurring_frame,
+            textvariable=self.recurring_pattern_var,
+            values=Settings.RECURRING_PATTERNS,
+            state="readonly",
+            width=40
+        )
+        recurring_pattern_combo.grid(row=0, column=1, pady=5, sticky=tk.EW)
+        recurring_pattern_combo.bind("<<ComboboxSelected>>", self._on_pattern_change)
+        
+        # Recurring Interval
+        ttk.Label(self.recurring_frame, text="Every:").grid(row=1, column=0, sticky=tk.W, pady=5)
+        interval_frame = ttk.Frame(self.recurring_frame)
+        interval_frame.grid(row=1, column=1, pady=5, sticky=tk.W)
+        
+        self.recurring_interval_var = tk.IntVar(
+            value=self.task.recurring_interval if self.task else 1
+        )
+        self.interval_spinbox = ttk.Spinbox(
+            interval_frame,
+            from_=1,
+            to=365,
+            textvariable=self.recurring_interval_var,
+            width=10
+        )
+        self.interval_spinbox.pack(side=tk.LEFT, padx=(0, 5))
+        
+        self.interval_label = ttk.Label(interval_frame, text="day(s)")
+        self.interval_label.pack(side=tk.LEFT)
+        
+        # Recurring Days (for Weekly/Biweekly patterns)
+        self.days_frame = ttk.Frame(self.recurring_frame)
+        self.days_frame.grid(row=2, column=0, columnspan=2, pady=5, sticky=tk.W)
+        
+        ttk.Label(self.days_frame, text="Days:").pack(side=tk.LEFT, padx=(0, 10))
+        
+        self.recurring_days_vars = {}
+        for day in Settings.DAYS_OF_WEEK:
+            var = tk.BooleanVar(value=False)
+            self.recurring_days_vars[day] = var
+            cb = ttk.Checkbutton(self.days_frame, text=day[:3], variable=var)
+            cb.pack(side=tk.LEFT, padx=2)
+        
+        # Set existing days if editing
+        if self.task and self.task.recurring_days:
+            existing_days = self.task.get_recurring_days_list()
+            for day in existing_days:
+                if day in self.recurring_days_vars:
+                    self.recurring_days_vars[day].set(True)
+        
+        # Recurring End Date
+        ttk.Label(self.recurring_frame, text="End Date (optional):").grid(row=3, column=0, sticky=tk.W, pady=5)
+        self.recurring_end_date_var = tk.StringVar(
+            value=self.task.recurring_end_date if self.task and self.task.recurring_end_date else ""
+        )
+        recurring_end_date_entry = ttk.Entry(self.recurring_frame, textvariable=self.recurring_end_date_var, width=40)
+        recurring_end_date_entry.grid(row=3, column=1, pady=5, sticky=tk.W)
+        
+        # Initial visibility setup
+        self._update_recurring_visibility()
         
         # Buttons
         button_frame = ttk.Frame(frame)
-        button_frame.grid(row=4, column=0, columnspan=2, pady=20)
+        button_frame.grid(row=7, column=0, columnspan=3, pady=20)
         
         ttk.Button(button_frame, text="Save", command=self.save).pack(side=tk.LEFT, padx=5)
         ttk.Button(button_frame, text="Cancel", command=self.dialog.destroy).pack(side=tk.LEFT, padx=5)
         
         # Configure grid
         frame.columnconfigure(1, weight=1)
+    
+    def _on_task_type_change(self, event=None):
+        """Handle task type selection change."""
+        self._update_recurring_visibility()
+    
+    def _on_pattern_change(self, event=None):
+        """Handle recurring pattern selection change."""
+        pattern = self.recurring_pattern_var.get()
+        
+        # Update interval label
+        if pattern in ["Daily"]:
+            self.interval_label.config(text="day(s)")
+        elif pattern in ["Weekly", "Biweekly"]:
+            self.interval_label.config(text="week(s)")
+        elif pattern == "Monthly":
+            self.interval_label.config(text="month(s)")
+        elif pattern == "Yearly":
+            self.interval_label.config(text="year(s)")
+        
+        # Show/hide days selection
+        if pattern in ["Weekly", "Biweekly"]:
+            self.days_frame.grid()
+        else:
+            self.days_frame.grid_remove()
+    
+    def _update_recurring_visibility(self):
+        """Update visibility of recurring settings based on task type."""
+        task_type = self.task_type_var.get()
+        
+        if task_type == "Recurring":
+            self.recurring_frame.grid()
+            self._on_pattern_change()
+        else:
+            self.recurring_frame.grid_remove()
+    
+    def _get_selected_days(self) -> List[str]:
+        """Get list of selected days for weekly patterns."""
+        days = []
+        for day, var in self.recurring_days_vars.items():
+            if var.get():
+                days.append(day)
+        return days
     
     def save(self):
         """Validate and save task."""
@@ -738,14 +933,58 @@ class TaskDialog:
             messagebox.showerror("Validation Error", error)
             return
         
+        # Validate recurring end date if provided
+        recurring_end_date = self.recurring_end_date_var.get().strip()
+        if recurring_end_date:
+            is_valid, error = TaskValidator.validate_date(recurring_end_date)
+            if not is_valid:
+                messagebox.showerror("Validation Error", f"End Date: {error}")
+                return
+        
+        # Validate that weekly patterns have at least one day selected
+        task_type = self.task_type_var.get()
+        if task_type == "Recurring":
+            pattern = self.recurring_pattern_var.get()
+            if pattern in ["Weekly", "Biweekly"]:
+                selected_days = self._get_selected_days()
+                if not selected_days:
+                    messagebox.showerror("Validation Error", "Please select at least one day for weekly recurring tasks")
+                    return
+        
         # Create or update task
         try:
+            # Prepare recurring settings
+            recurring_pattern = None
+            recurring_days = None
+            recurring_interval = 1
+            recurring_end_date = None
+            
+            if task_type == "Recurring":
+                recurring_pattern = self.recurring_pattern_var.get()
+                recurring_interval = self.recurring_interval_var.get()
+                
+                # Get selected days for weekly patterns
+                if recurring_pattern in ["Weekly", "Biweekly"]:
+                    selected_days = self._get_selected_days()
+                    if selected_days:
+                        recurring_days = json.dumps(selected_days)
+                
+                # Get end date
+                end_date_str = self.recurring_end_date_var.get().strip()
+                if end_date_str:
+                    recurring_end_date = end_date_str
+            
             if self.task:
                 # Update existing task
                 self.task.description = self.description_var.get()
                 self.task.priority = self.priority_var.get()
                 self.task.category = self.category_var.get()
                 self.task.due_date = self.due_date_var.get() if self.due_date_var.get() else None
+                self.task.task_type = task_type
+                self.task.recurring_pattern = recurring_pattern
+                self.task.recurring_days = recurring_days
+                self.task.recurring_interval = recurring_interval
+                self.task.recurring_end_date = recurring_end_date
                 self.result = self.task
             else:
                 # Create new task
@@ -753,7 +992,12 @@ class TaskDialog:
                     description=self.description_var.get(),
                     priority=self.priority_var.get(),
                     category=self.category_var.get(),
-                    due_date=self.due_date_var.get() if self.due_date_var.get() else None
+                    due_date=self.due_date_var.get() if self.due_date_var.get() else None,
+                    task_type=task_type,
+                    recurring_pattern=recurring_pattern,
+                    recurring_days=recurring_days,
+                    recurring_interval=recurring_interval,
+                    recurring_end_date=recurring_end_date
                 )
             
             self.dialog.destroy()
