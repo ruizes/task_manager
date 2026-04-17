@@ -4,9 +4,9 @@ Includes task editing, filtering, search, and data export/import.
 """
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
-from datetime import datetime
+from datetime import datetime, timedelta
 import logging
-from typing import Optional
+from typing import List, Optional
 
 from database import TaskDatabase, DatabaseError
 from models.task import Task
@@ -14,6 +14,7 @@ from models.category import Category
 from config.settings import Settings
 from utils.data_export import DataExporter
 from utils.validators import TaskValidator
+from utils.reminder import ReminderService, ReminderScheduler
 
 logger = logging.getLogger("TaskManager.UI")
 
@@ -39,6 +40,11 @@ class TaskManagerApp:
         # Current filter state
         self.current_filter = {"category": None, "priority": None, "search": None}
         
+        # Reminder service
+        self.reminder_service = None
+        self.reminder_scheduler = None
+        self._setup_reminders()
+        
         # Setup UI
         self._setup_menu()
         self._setup_toolbar()
@@ -48,8 +54,84 @@ class TaskManagerApp:
         # Load initial data
         self.refresh_all()
         
+        # Check for immediate reminders on startup
+        self._check_startup_reminders()
+        
         # Bind window close event
         self.root.protocol("WM_DELETE_WINDOW", self.on_closing)
+    
+    def _setup_reminders(self):
+        """Setup reminder service and scheduler."""
+        self.reminder_service = ReminderService(
+            db=self.db,
+            on_reminder=self._show_reminders
+        )
+        self.reminder_scheduler = ReminderScheduler(
+            root=self.root,
+            reminder_service=self.reminder_service
+        )
+        
+        if Settings.REMINDER_ENABLED:
+            self.reminder_scheduler.start()
+            logger.info("Reminder scheduler started")
+    
+    def _check_startup_reminders(self):
+        """Check for reminders immediately on startup."""
+        if self.reminder_service and self.reminder_service.is_enabled():
+            due_soon = self.reminder_service.get_tasks_due_soon()
+            if due_soon:
+                self.root.after(1000, lambda: self._show_reminders(due_soon))
+    
+    def _show_reminders(self, tasks: List[Task]):
+        """
+        Show reminder notifications for tasks that are due soon.
+        
+        Args:
+            tasks: List of Task objects that need reminders
+        """
+        if not tasks:
+            return
+        
+        count = len(tasks)
+        if count == 1:
+            task = tasks[0]
+            time_remaining = task.get_time_until_due()
+            time_str = ""
+            if time_remaining:
+                minutes = int(time_remaining.total_seconds() // 60)
+                if minutes < 60:
+                    time_str = f"in {minutes} minute{'s' if minutes != 1 else ''}"
+                else:
+                    hours = minutes // 60
+                    mins = minutes % 60
+                    if mins == 0:
+                        time_str = f"in {hours} hour{'s' if hours != 1 else ''}"
+                    else:
+                        time_str = f"in {hours}h {mins}m"
+            
+            message = f"Reminder: Task '{task.description}' is due {time_str}!"
+            messagebox.showinfo("Task Reminder", message)
+        else:
+            message = f"You have {count} tasks due soon:\n\n"
+            for task in tasks:
+                time_remaining = task.get_time_until_due()
+                time_str = ""
+                if time_remaining:
+                    minutes = int(time_remaining.total_seconds() // 60)
+                    if minutes < 60:
+                        time_str = f" ({minutes}m left)"
+                    else:
+                        hours = minutes // 60
+                        time_str = f" ({hours}h left)"
+                
+                message += f"• {task.description}{time_str}\n"
+            
+            messagebox.showinfo("Task Reminders", message)
+        
+        # Refresh the display to show reminder tags
+        self.refresh_all()
+        
+        logger.info(f"Shown reminders for {count} tasks")
     
     def _setup_menu(self):
         """Setup application menu bar."""
@@ -317,6 +399,8 @@ class TaskManagerApp:
             tags = (task.priority.lower(),)
             if task.is_overdue():
                 tags += ("overdue",)
+            elif task.is_soon_due():
+                tags += (Settings.REMINDER_TAG,)
             
             # Format dates
             created = task.created_at.split('T')[0] if task.created_at else ""
@@ -342,6 +426,12 @@ class TaskManagerApp:
         tree.tag_configure("high", background=Settings.PRIORITY_COLORS["High"])
         tree.tag_configure("urgent", background=Settings.PRIORITY_COLORS["Urgent"])
         tree.tag_configure("overdue", foreground="#FF0000", font=("TkDefaultFont", 9, "bold"))
+        tree.tag_configure(
+            Settings.REMINDER_TAG, 
+            foreground=Settings.REMINDER_COLOR, 
+            font=("TkDefaultFont", 9, "bold"),
+            background="#FFFF99"
+        )
     
     def get_selected_task_id(self) -> Optional[int]:
         """Get ID of currently selected task."""
@@ -362,6 +452,8 @@ class TaskManagerApp:
             try:
                 task_id = self.db.insert_task(dialog.result)
                 self.refresh_all()
+                if self.reminder_service:
+                    self.reminder_service.clear_reminded_cache()
                 self.update_status(f"Task added successfully (ID: {task_id})")
                 logger.info(f"Task added: {task_id}")
             except DatabaseError as e:
@@ -384,6 +476,8 @@ class TaskManagerApp:
             if dialog.result:
                 self.db.update_task(dialog.result)
                 self.refresh_all()
+                if self.reminder_service:
+                    self.reminder_service.clear_task_from_cache(task_id)
                 self.update_status(f"Task updated successfully (ID: {task_id})")
                 logger.info(f"Task updated: {task_id}")
         except DatabaseError as e:
@@ -400,6 +494,8 @@ class TaskManagerApp:
             try:
                 self.db.delete_task(task_id)
                 self.refresh_all()
+                if self.reminder_service:
+                    self.reminder_service.clear_task_from_cache(task_id)
                 self.update_status(f"Task deleted (ID: {task_id})")
                 logger.info(f"Task deleted: {task_id}")
             except DatabaseError as e:
@@ -415,6 +511,8 @@ class TaskManagerApp:
         try:
             self.db.mark_task_complete(task_id)
             self.refresh_all()
+            if self.reminder_service:
+                self.reminder_service.clear_task_from_cache(task_id)
             self.update_status(f"Task marked as complete (ID: {task_id})")
             logger.info(f"Task marked complete: {task_id}")
         except DatabaseError as e:
@@ -430,6 +528,8 @@ class TaskManagerApp:
         try:
             self.db.mark_task_incomplete(task_id)
             self.refresh_all()
+            if self.reminder_service:
+                self.reminder_service.clear_task_from_cache(task_id)
             self.update_status(f"Task marked as incomplete (ID: {task_id})")
             logger.info(f"Task marked incomplete: {task_id}")
         except DatabaseError as e:
@@ -634,12 +734,16 @@ Tasks by Priority:
     def on_closing(self):
         """Handle application closing."""
         if messagebox.askokcancel("Quit", "Do you want to quit?"):
+            if self.reminder_scheduler:
+                self.reminder_scheduler.stop()
             self.db.close()
             logger.info("Application closed")
             self.root.destroy()
     
     def close(self):
         """Close the application."""
+        if self.reminder_scheduler:
+            self.reminder_scheduler.stop()
         self.db.close()
 
 
@@ -659,7 +763,7 @@ class TaskDialog:
         self.dialog.grab_set()
         
         # Center dialog
-        self.dialog.geometry("500x400")
+        self.dialog.geometry("520x450")
         
         # Setup form
         self._setup_form()
@@ -708,15 +812,46 @@ class TaskDialog:
         )
         category_combo.grid(row=2, column=1, pady=5, sticky=tk.EW)
         
-        # Due Date
-        ttk.Label(frame, text="Due Date (YYYY-MM-DD):").grid(row=3, column=0, sticky=tk.W, pady=5)
-        self.due_date_var = tk.StringVar(value=self.task.due_date if self.task and self.task.due_date else "")
-        due_date_entry = ttk.Entry(frame, textvariable=self.due_date_var, width=50)
-        due_date_entry.grid(row=3, column=1, pady=5, sticky=tk.EW)
+        # Due Date & Time
+        ttk.Label(frame, text="Due Date & Time:").grid(row=3, column=0, sticky=tk.W, pady=5)
+        
+        datetime_frame = ttk.Frame(frame)
+        datetime_frame.grid(row=3, column=1, pady=5, sticky=tk.EW)
+        
+        # Split date and time for easier input
+        self.due_date_var = tk.StringVar()
+        self.due_time_var = tk.StringVar()
+        
+        # Parse existing due_date if available
+        if self.task and self.task.due_date:
+            parsed = TaskValidator.parse_datetime(self.task.due_date)
+            if parsed:
+                self.due_date_var.set(parsed.strftime(Settings.DATE_FORMAT))
+                if parsed.time() != datetime.min.time():
+                    self.due_time_var.set(parsed.strftime("%H:%M"))
+        
+        # Date entry
+        ttk.Label(datetime_frame, text="Date (YYYY-MM-DD):").pack(side=tk.LEFT, padx=(0, 5))
+        date_entry = ttk.Entry(datetime_frame, textvariable=self.due_date_var, width=12)
+        date_entry.pack(side=tk.LEFT, padx=(0, 10))
+        
+        # Time entry
+        ttk.Label(datetime_frame, text="Time (HH:MM):").pack(side=tk.LEFT, padx=(0, 5))
+        time_entry = ttk.Entry(datetime_frame, textvariable=self.due_time_var, width=8)
+        time_entry.pack(side=tk.LEFT)
+        
+        # Help label
+        help_frame = ttk.Frame(frame)
+        help_frame.grid(row=4, column=1, pady=2, sticky=tk.W)
+        ttk.Label(
+            help_frame, 
+            text="Leave time empty for all-day tasks. Time is required for reminders.",
+            font=("TkDefaultFont", 8, "italic")
+        ).pack(side=tk.LEFT)
         
         # Buttons
         button_frame = ttk.Frame(frame)
-        button_frame.grid(row=4, column=0, columnspan=2, pady=20)
+        button_frame.grid(row=5, column=0, columnspan=2, pady=20)
         
         ttk.Button(button_frame, text="Save", command=self.save).pack(side=tk.LEFT, padx=5)
         ttk.Button(button_frame, text="Cancel", command=self.dialog.destroy).pack(side=tk.LEFT, padx=5)
@@ -732,11 +867,24 @@ class TaskDialog:
             messagebox.showerror("Validation Error", error)
             return
         
-        # Validate due date
-        is_valid, error = TaskValidator.validate_date(self.due_date_var.get())
-        if not is_valid:
-            messagebox.showerror("Validation Error", error)
-            return
+        # Combine date and time
+        due_date_str = self.due_date_var.get().strip()
+        due_time_str = self.due_time_var.get().strip()
+        
+        due_datetime_str = None
+        if due_date_str:
+            if due_time_str:
+                due_datetime_str = f"{due_date_str} {due_time_str}"
+                is_valid, error = TaskValidator.validate_datetime(due_datetime_str)
+                if not is_valid:
+                    messagebox.showerror("Validation Error", error)
+                    return
+            else:
+                is_valid, error = TaskValidator.validate_date(due_date_str)
+                if not is_valid:
+                    messagebox.showerror("Validation Error", error)
+                    return
+                due_datetime_str = due_date_str
         
         # Create or update task
         try:
@@ -745,7 +893,7 @@ class TaskDialog:
                 self.task.description = self.description_var.get()
                 self.task.priority = self.priority_var.get()
                 self.task.category = self.category_var.get()
-                self.task.due_date = self.due_date_var.get() if self.due_date_var.get() else None
+                self.task.due_date = due_datetime_str
                 self.result = self.task
             else:
                 # Create new task
@@ -753,7 +901,7 @@ class TaskDialog:
                     description=self.description_var.get(),
                     priority=self.priority_var.get(),
                     category=self.category_var.get(),
-                    due_date=self.due_date_var.get() if self.due_date_var.get() else None
+                    due_date=due_datetime_str
                 )
             
             self.dialog.destroy()
