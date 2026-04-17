@@ -48,6 +48,14 @@ class Settings:
     # Date format
     DATE_FORMAT = "%Y-%m-%d"
     DATETIME_FORMAT = "%Y-%m-%d %H:%M:%S"
+    DATETIME_INPUT_FORMAT = "%Y-%m-%d %H:%M"
+    
+    # Reminder settings
+    REMINDER_ENABLED = True
+    REMINDER_MINUTES_BEFORE = 60  # 1 hour before due time
+    REMINDER_CHECK_INTERVAL = 60  # Check every 60 seconds
+    REMINDER_COLOR = "#FF4444"
+    REMINDER_TAG = "reminder"
     
     @classmethod
     def setup_directories(cls):

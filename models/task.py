@@ -1,7 +1,9 @@
 """Task model with enhanced attributes."""
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Optional
+
+from config.settings import Settings
 
 
 @dataclass
@@ -77,16 +79,107 @@ class Task:
             completed_at=row[8]
         )
     
+    @staticmethod
+    def _parse_datetime(datetime_string: str) -> Optional[datetime]:
+        """
+        Parse a datetime string, trying multiple formats.
+        
+        Args:
+            datetime_string: String to parse (may be date-only or datetime)
+            
+        Returns:
+            Parsed datetime object, or None if invalid
+        """
+        if not datetime_string:
+            return None
+        
+        formats_to_try = [
+            Settings.DATETIME_INPUT_FORMAT,
+            Settings.DATETIME_FORMAT,
+            Settings.DATE_FORMAT,
+        ]
+        
+        for fmt in formats_to_try:
+            try:
+                parsed = datetime.strptime(datetime_string, fmt)
+                return parsed
+            except ValueError:
+                continue
+        
+        return None
+    
+    def get_due_datetime(self) -> Optional[datetime]:
+        """Get the due date as a datetime object."""
+        if not self.due_date:
+            return None
+        
+        return self._parse_datetime(self.due_date)
+    
     def is_overdue(self) -> bool:
         """Check if task is overdue."""
         if not self.due_date or self.completed:
             return False
         
-        try:
-            due = datetime.strptime(self.due_date, "%Y-%m-%d")
-            return due.date() < datetime.now().date()
-        except ValueError:
+        due_datetime = self.get_due_datetime()
+        if not due_datetime:
             return False
+        
+        now = datetime.now()
+        
+        if due_datetime.time() == datetime.min.time():
+            return due_datetime.date() < now.date()
+        
+        return due_datetime < now
+    
+    def is_soon_due(self, minutes_before: Optional[int] = None) -> bool:
+        """
+        Check if task is due soon (within the reminder window).
+        
+        Args:
+            minutes_before: Number of minutes before due time to consider as "soon".
+                           If None, uses Settings.REMINDER_MINUTES_BEFORE.
+        
+        Returns:
+            True if task is due soon and not completed, False otherwise
+        """
+        if not self.due_date or self.completed:
+            return False
+        
+        if minutes_before is None:
+            minutes_before = Settings.REMINDER_MINUTES_BEFORE
+        
+        due_datetime = self.get_due_datetime()
+        if not due_datetime:
+            return False
+        
+        now = datetime.now()
+        reminder_time = due_datetime - timedelta(minutes=minutes_before)
+        
+        if self.is_overdue():
+            return False
+        
+        return now >= reminder_time
+    
+    def get_time_until_due(self) -> Optional[timedelta]:
+        """
+        Get the time remaining until the task is due.
+        
+        Returns:
+            Time delta until due date, or None if no due date or already overdue
+        """
+        if not self.due_date or self.completed:
+            return None
+        
+        due_datetime = self.get_due_datetime()
+        if not due_datetime:
+            return None
+        
+        now = datetime.now()
+        
+        if due_datetime <= now:
+            return None
+        
+        return due_datetime - now
     
     def __str__(self) -> str:
         """String representation of the task."""
