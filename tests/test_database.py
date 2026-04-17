@@ -156,17 +156,15 @@ class TestDatabase(unittest.TestCase):
     
     def test_get_tasks_by_category(self):
         """Test filtering tasks by category."""
-        # Create Work category
-        self.db.insert_category(Category(name="Work"))
+        custom_category = Category(name="TestCategory", description="Test category")
+        self.db.insert_category(custom_category)
         
-        # Create tasks in different categories
         self.db.insert_task(Task(description="Task 1", category="General"))
-        self.db.insert_task(Task(description="Task 2", category="Work"))
-        self.db.insert_task(Task(description="Task 3", category="Work"))
+        self.db.insert_task(Task(description="Task 2", category="TestCategory"))
+        self.db.insert_task(Task(description="Task 3", category="TestCategory"))
         
-        # Get tasks by category
-        work_tasks = self.db.get_tasks_by_category("Work")
-        self.assertEqual(len(work_tasks), 2)
+        custom_tasks = self.db.get_tasks_by_category("TestCategory")
+        self.assertEqual(len(custom_tasks), 2)
     
     def test_get_tasks_by_priority(self):
         """Test filtering tasks by priority."""
@@ -181,19 +179,60 @@ class TestDatabase(unittest.TestCase):
     
     def test_category_operations(self):
         """Test category CRUD operations."""
-        # Create category
-        category = Category(name="Personal", description="Personal tasks")
+        category = Category(name="CustomCategory", description="Custom test tasks")
         cat_id = self.db.insert_category(category)
         self.assertIsNotNone(cat_id)
         
-        # Get all categories
         categories = self.db.get_all_categories()
-        self.assertTrue(any(cat.name == "Personal" for cat in categories))
+        self.assertTrue(any(cat.name == "CustomCategory" for cat in categories))
         
-        # Delete category
-        self.db.delete_category("Personal")
+        self.db.delete_category("CustomCategory")
         categories = self.db.get_all_categories()
-        self.assertFalse(any(cat.name == "Personal" for cat in categories))
+        self.assertFalse(any(cat.name == "CustomCategory" for cat in categories))
+    
+    def test_category_with_color(self):
+        """Test category with color attribute."""
+        category = Category(
+            name="ColoredCategory",
+            description="Category with color",
+            color="#FF5733"
+        )
+        cat_id = self.db.insert_category(category)
+        self.assertIsNotNone(cat_id)
+        
+        retrieved = self.db.get_category_by_name("ColoredCategory")
+        self.assertIsNotNone(retrieved)
+        self.assertEqual(retrieved.color, "#FF5733")
+        self.assertEqual(retrieved.get_display_color(), "#FF5733")
+        
+        self.db.delete_category("ColoredCategory")
+    
+    def test_preset_categories_exist(self):
+        """Test that preset system categories exist."""
+        categories = self.db.get_all_categories()
+        category_names = [cat.name for cat in categories]
+        
+        preset_categories = ["General", "Work", "Personal", "Movies", "Shopping", "Health"]
+        for preset in preset_categories:
+            self.assertIn(preset, category_names)
+    
+    def test_system_category_cannot_be_deleted(self):
+        """Test that system categories cannot be deleted."""
+        with self.assertRaises(ValueError):
+            self.db.delete_category("General")
+        
+        with self.assertRaises(ValueError):
+            self.db.delete_category("Work")
+    
+    def test_get_category_by_name(self):
+        """Test retrieving category by name."""
+        category = self.db.get_category_by_name("General")
+        self.assertIsNotNone(category)
+        self.assertEqual(category.name, "General")
+        self.assertTrue(category.is_system)
+        
+        non_existent = self.db.get_category_by_name("NonExistentCategory")
+        self.assertIsNone(non_existent)
     
     def test_statistics(self):
         """Test task statistics."""

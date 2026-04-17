@@ -26,7 +26,7 @@ class TaskDatabase:
     migrations, and comprehensive error handling.
     """
     
-    VERSION = 2  # Database schema version
+    VERSION = 3  # Database schema version
     
     def __init__(self, db_file: Optional[str] = None):
         """
@@ -115,7 +115,13 @@ class TaskDatabase:
                 CREATE TABLE IF NOT EXISTS categories (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     name TEXT UNIQUE NOT NULL,
-                    description TEXT
+                    description TEXT,
+                    icon TEXT,
+                    color TEXT,
+                    parent_id INTEGER,
+                    is_system INTEGER DEFAULT 0,
+                    FOREIGN KEY (parent_id) REFERENCES categories(id)
+                        ON DELETE SET NULL
                 )
             ''')
             
@@ -137,11 +143,8 @@ class TaskDatabase:
                 )
             ''')
             
-            # Insert default category
-            cursor.execute(
-                "INSERT OR IGNORE INTO categories (name, description) VALUES (?, ?)",
-                ("General", "Default category for uncategorized tasks")
-            )
+            # Insert default and preset categories
+            self._insert_preset_categories(cursor)
             
             # Create indexes for better performance
             cursor.execute(
@@ -169,6 +172,9 @@ class TaskDatabase:
         
         if from_version < 2:
             self._migrate_v1_to_v2()
+        
+        if from_version < 3:
+            self._migrate_v2_to_v3()
         
         self._set_version(self.VERSION)
     
@@ -227,6 +233,69 @@ class TaskDatabase:
         except sqlite3.Error as e:
             logger.error(f"Migration failed: {e}")
             raise DatabaseError(f"Migration to v2 failed: {e}")
+    
+    def _migrate_v2_to_v3(self):
+        """Migrate from version 2 to version 3 (enhanced categories with color, icon, hierarchy)."""
+        try:
+            cursor = self.connection.cursor()
+            
+            cursor.execute("PRAGMA table_info(categories)")
+            columns = [row[1] for row in cursor.fetchall()]
+            
+            if 'icon' not in columns:
+                cursor.execute("ALTER TABLE categories ADD COLUMN icon TEXT")
+            if 'color' not in columns:
+                cursor.execute("ALTER TABLE categories ADD COLUMN color TEXT")
+            if 'parent_id' not in columns:
+                cursor.execute("ALTER TABLE categories ADD COLUMN parent_id INTEGER")
+            if 'is_system' not in columns:
+                cursor.execute("ALTER TABLE categories ADD COLUMN is_system INTEGER DEFAULT 0")
+            
+            cursor.execute("UPDATE categories SET is_system = 1 WHERE name = 'General'")
+            
+            self._insert_preset_categories(cursor, skip_existing=True)
+            
+            self.connection.commit()
+            logger.info("Migration to v3 completed")
+        except sqlite3.Error as e:
+            logger.error(f"Migration to v3 failed: {e}")
+            raise DatabaseError(f"Migration to v3 failed: {e}")
+    
+    def _insert_preset_categories(self, cursor, skip_existing: bool = False):
+        """
+        Insert preset system categories.
+        
+        Args:
+            cursor: Database cursor
+            skip_existing: Whether to skip inserting if category already exists
+        """
+        from config.settings import Settings
+        
+        preset_categories = [
+            ("General", "Default category for uncategorized tasks", "folder", Settings.CATEGORY_COLORS["General"], None, True),
+            ("Work", "Work-related tasks and projects", "briefcase", Settings.CATEGORY_COLORS["Work"], None, True),
+            ("Personal", "Personal life tasks", "user", Settings.CATEGORY_COLORS["Personal"], None, True),
+            ("Shopping", "Shopping lists and items to buy", "shopping-cart", Settings.CATEGORY_COLORS["Shopping"], None, True),
+            ("Health", "Health and wellness tasks", "heart", Settings.CATEGORY_COLORS["Health"], None, True),
+            ("Finance", "Financial tasks and bills", "dollar-sign", Settings.CATEGORY_COLORS["Finance"], None, True),
+            ("Learning", "Learning and education tasks", "book", Settings.CATEGORY_COLORS["Learning"], None, True),
+            ("Entertainment", "Entertainment and leisure activities", "film", Settings.CATEGORY_COLORS["Entertainment"], None, True),
+            ("Movies", "Movies to watch", "movie", Settings.CATEGORY_COLORS["Movies"], None, True),
+            ("Travel", "Travel plans and tasks", "plane", Settings.CATEGORY_COLORS["Travel"], None, True),
+        ]
+        
+        for name, description, icon, color, parent_id, is_system in preset_categories:
+            if skip_existing:
+                cursor.execute("SELECT id FROM categories WHERE name = ?", (name,))
+                if cursor.fetchone():
+                    continue
+            
+            cursor.execute('''
+                INSERT OR IGNORE INTO categories (name, description, icon, color, parent_id, is_system)
+                VALUES (?, ?, ?, ?, ?, ?)
+            ''', (name, description, icon, color, parent_id, 1 if is_system else 0))
+        
+        logger.info("Preset categories inserted")
     
     @contextmanager
     def transaction(self):
@@ -461,10 +530,17 @@ class TaskDatabase:
         try:
             with self.transaction() as conn:
                 cursor = conn.cursor()
-                cursor.execute(
-                    "INSERT INTO categories (name, description) VALUES (?, ?)",
-                    (category.name, category.description)
-                )
+                cursor.execute('''
+                    INSERT INTO categories (name, description, icon, color, parent_id, is_system)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                ''', (
+                    category.name,
+                    category.description,
+                    category.icon,
+                    category.color,
+                    category.parent_id,
+                    1 if category.is_system else 0
+                ))
                 logger.info(f"Category '{category.name}' created")
                 return cursor.lastrowid
         except sqlite3.IntegrityError:
@@ -483,10 +559,27 @@ class TaskDatabase:
             logger.error(f"Failed to get categories: {e}")
             raise DatabaseError(f"Failed to get categories: {e}")
     
+    def get_category_by_name(self, name: str) -> Optional[Category]:
+        """Get a category by its name."""
+        try:
+            cursor = self.connection.cursor()
+            cursor.execute("SELECT * FROM categories WHERE name = ?", (name,))
+            row = cursor.fetchone()
+            if row:
+                return Category.from_db_row(tuple(row))
+            return None
+        except sqlite3.Error as e:
+            logger.error(f"Failed to get category: {e}")
+            raise DatabaseError(f"Failed to get category: {e}")
+    
     def delete_category(self, category_name: str):
         """Delete a category (tasks will be moved to General)."""
-        if category_name == "General":
-            raise ValueError("Cannot delete the General category")
+        category = self.get_category_by_name(category_name)
+        if not category:
+            raise ValueError(f"Category '{category_name}' not found")
+        
+        if category.is_system:
+            raise ValueError(f"Cannot delete system category '{category_name}'")
         
         try:
             with self.transaction() as conn:
