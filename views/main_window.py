@@ -764,22 +764,28 @@ class TaskDialog:
 class CategoryDialog:
     """Dialog for managing categories."""
     
+    AVAILABLE_COLORS = [
+        "#808080", "#4169E1", "#9370DB", "#FF69B4", "#32CD32",
+        "#228B22", "#FF8C00", "#FF6347", "#DC143C", "#20B2AA",
+        "#FFD700", "#00CED1", "#9400D3", "#00FF7F", "#FF4500",
+        "#1E90FF", "#ADFF2F", "#FF1493", "#00BFFF", "#FF69B4"
+    ]
+    
     def __init__(self, parent: tk.Tk, db: TaskDatabase):
         """Initialize category dialog."""
         self.db = db
+        self.categories = []
+        self.selected_color = tk.StringVar(value=self.AVAILABLE_COLORS[0])
         
-        # Create dialog window
         self.dialog = tk.Toplevel(parent)
         self.dialog.title("Manage Categories")
         self.dialog.transient(parent)
         self.dialog.grab_set()
-        self.dialog.geometry("400x300")
+        self.dialog.geometry("550x450")
         
-        # Setup UI
         self._setup_ui()
         self.refresh_list()
         
-        # Wait for dialog
         self.dialog.wait_window()
     
     def _setup_ui(self):
@@ -787,44 +793,120 @@ class CategoryDialog:
         frame = ttk.Frame(self.dialog, padding="10")
         frame.pack(fill=tk.BOTH, expand=True)
         
-        # Listbox with scrollbar
-        list_frame = ttk.Frame(frame)
+        list_frame = ttk.LabelFrame(frame, text="Categories", padding="5")
         list_frame.pack(fill=tk.BOTH, expand=True, pady=(0, 10))
         
-        scrollbar = ttk.Scrollbar(list_frame)
-        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        columns = ("name", "color", "type")
+        self.category_tree = ttk.Treeview(
+            list_frame,
+            columns=columns,
+            show="headings",
+            height=8
+        )
         
-        self.category_listbox = tk.Listbox(list_frame, yscrollcommand=scrollbar.set)
-        self.category_listbox.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        scrollbar.config(command=self.category_listbox.yview)
+        self.category_tree.heading("name", text="Name")
+        self.category_tree.heading("color", text="Color")
+        self.category_tree.heading("type", text="Type")
         
-        # Add category frame
-        add_frame = ttk.Frame(frame)
+        self.category_tree.column("name", width=200)
+        self.category_tree.column("color", width=80)
+        self.category_tree.column("type", width=100)
+        
+        vsb = ttk.Scrollbar(list_frame, orient="vertical", command=self.category_tree.yview)
+        hsb = ttk.Scrollbar(list_frame, orient="horizontal", command=self.category_tree.xview)
+        self.category_tree.configure(yscrollcommand=vsb.set, xscrollcommand=hsb.set)
+        
+        self.category_tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        vsb.pack(side=tk.RIGHT, fill=tk.Y)
+        
+        add_frame = ttk.LabelFrame(frame, text="Add New Category", padding="10")
         add_frame.pack(fill=tk.X, pady=(0, 10))
         
-        ttk.Label(add_frame, text="New Category:").pack(side=tk.LEFT, padx=(0, 5))
-        self.category_name_var = tk.StringVar()
-        ttk.Entry(add_frame, textvariable=self.category_name_var).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
-        ttk.Button(add_frame, text="Add", command=self.add_category).pack(side=tk.LEFT)
+        name_frame = ttk.Frame(add_frame)
+        name_frame.pack(fill=tk.X, pady=5)
         
-        # Buttons
+        ttk.Label(name_frame, text="Name:").pack(side=tk.LEFT, padx=(0, 5))
+        self.category_name_var = tk.StringVar()
+        ttk.Entry(name_frame, textvariable=self.category_name_var, width=30).pack(side=tk.LEFT, padx=(0, 20))
+        
+        ttk.Label(name_frame, text="Color:").pack(side=tk.LEFT, padx=(0, 5))
+        
+        color_frame = ttk.Frame(name_frame)
+        color_frame.pack(side=tk.LEFT)
+        
+        for i, color in enumerate(self.AVAILABLE_COLORS[:10]):
+            btn = tk.Canvas(
+                color_frame,
+                width=20,
+                height=20,
+                bg=color,
+                highlightthickness=1,
+                cursor="hand2"
+            )
+            btn.grid(row=0, column=i, padx=2)
+            btn.bind("<Button-1>", lambda e, c=color: self._select_color(c, btn))
+            
+            if color == self.selected_color.get():
+                btn.config(highlightbackground="black", highlightthickness=2)
+        
+        desc_frame = ttk.Frame(add_frame)
+        desc_frame.pack(fill=tk.X, pady=5)
+        
+        ttk.Label(desc_frame, text="Description:").pack(side=tk.LEFT, padx=(0, 5))
+        self.category_desc_var = tk.StringVar()
+        ttk.Entry(desc_frame, textvariable=self.category_desc_var, width=50).pack(side=tk.LEFT, fill=tk.X, expand=True)
+        
+        ttk.Button(add_frame, text="Add Category", command=self.add_category).pack(side=tk.RIGHT, pady=5)
+        
         button_frame = ttk.Frame(frame)
         button_frame.pack(fill=tk.X)
         
         ttk.Button(button_frame, text="Delete Selected", command=self.delete_category).pack(side=tk.LEFT, padx=5)
         ttk.Button(button_frame, text="Close", command=self.dialog.destroy).pack(side=tk.RIGHT, padx=5)
+        
+        info_label = ttk.Label(
+            frame,
+            text="Note: System categories (marked with 'System') cannot be deleted.",
+            foreground="gray"
+        )
+        info_label.pack(side=tk.BOTTOM, pady=(5, 0))
+    
+    def _select_color(self, color: str, btn: tk.Canvas):
+        """Select a color for new category."""
+        self.selected_color.set(color)
+        
+        for widget in btn.master.winfo_children():
+            widget.config(highlightbackground="gray", highlightthickness=1)
+        btn.config(highlightbackground="black", highlightthickness=2)
     
     def refresh_list(self):
         """Refresh category list."""
-        self.category_listbox.delete(0, tk.END)
-        categories = self.db.get_all_categories()
-        for category in categories:
-            self.category_listbox.insert(tk.END, category.name)
+        for item in self.category_tree.get_children():
+            self.category_tree.delete(item)
+        
+        self.categories = self.db.get_all_categories()
+        
+        for category in self.categories:
+            display_color = category.get_display_color()
+            category_type = "System" if category.is_system else "Custom"
+            
+            item = self.category_tree.insert(
+                "",
+                tk.END,
+                values=(category.name, "", category_type)
+            )
+            
+            self.category_tree.tag_configure(
+                category.name,
+                background=display_color
+            )
+            self.category_tree.item(item, tags=(category.name,))
     
     def add_category(self):
         """Add a new category."""
         name = self.category_name_var.get().strip()
         if not name:
+            messagebox.showwarning("Input Error", "Please enter a category name")
             return
         
         is_valid, error = TaskValidator.validate_category(name)
@@ -833,24 +915,40 @@ class CategoryDialog:
             return
         
         try:
-            category = Category(name=name)
+            category = Category(
+                name=name,
+                description=self.category_desc_var.get().strip() or None,
+                color=self.selected_color.get(),
+                is_system=False
+            )
             self.db.insert_category(category)
             self.category_name_var.set("")
+            self.category_desc_var.set("")
             self.refresh_list()
+            logger.info(f"Category '{name}' added successfully")
         except DatabaseError as e:
             messagebox.showerror("Error", str(e))
     
     def delete_category(self):
         """Delete selected category."""
-        selection = self.category_listbox.curselection()
+        selection = self.category_tree.selection()
         if not selection:
             messagebox.showwarning("No Selection", "Please select a category to delete")
             return
         
-        category_name = self.category_listbox.get(selection[0])
+        item = self.category_tree.item(selection[0])
+        category_name = item['values'][0]
         
-        if category_name == "General":
-            messagebox.showerror("Error", "Cannot delete the General category")
+        category = self.db.get_category_by_name(category_name)
+        if not category:
+            messagebox.showerror("Error", "Category not found")
+            return
+        
+        if category.is_system:
+            messagebox.showerror(
+                "Cannot Delete",
+                f"'{category_name}' is a system category and cannot be deleted."
+            )
             return
         
         if messagebox.askyesno(
@@ -860,5 +958,6 @@ class CategoryDialog:
             try:
                 self.db.delete_category(category_name)
                 self.refresh_list()
+                logger.info(f"Category '{category_name}' deleted")
             except (DatabaseError, ValueError) as e:
                 messagebox.showerror("Error", str(e))

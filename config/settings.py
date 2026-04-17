@@ -33,12 +33,27 @@ class Settings:
     
     # Task settings
     DEFAULT_CATEGORY = "General"
+    DEFAULT_CATEGORY_COLOR = "#808080"  # Gray
     PRIORITY_LEVELS = ["Low", "Medium", "High", "Urgent"]
     PRIORITY_COLORS = {
         "Low": "#90EE90",      # Light green
         "Medium": "#FFD700",    # Gold
         "High": "#FFA500",      # Orange
         "Urgent": "#FF6B6B"     # Red
+    }
+    
+    # Category colors for preset categories
+    CATEGORY_COLORS = {
+        "General": "#808080",      # Gray
+        "Work": "#4169E1",         # Royal Blue
+        "Personal": "#9370DB",     # Medium Purple
+        "Shopping": "#FF69B4",     # Hot Pink
+        "Health": "#32CD32",       # Lime Green
+        "Finance": "#228B22",      # Forest Green
+        "Learning": "#FF8C00",     # Dark Orange
+        "Entertainment": "#FF6347", # Tomato
+        "Movies": "#DC143C",       # Crimson
+        "Travel": "#20B2AA",       # Light Sea Green
     }
     
     # Export settings
