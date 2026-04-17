@@ -29,7 +29,32 @@ class Settings:
     # UI settings
     WINDOW_WIDTH = int(os.getenv("WINDOW_WIDTH", "1000"))
     WINDOW_HEIGHT = int(os.getenv("WINDOW_HEIGHT", "700"))
-    THEME = os.getenv("THEME", "default")
+    THEME = os.getenv("THEME", "light")
+    
+    THEMES = {
+        "light": {
+            "name": "Light Mode",
+            "bg": "#FFFFFF",
+            "fg": "#000000",
+            "bg_secondary": "#F0F0F0",
+            "fg_secondary": "#333333",
+            "bg_highlight": "#E8E8E8",
+            "border": "#CCCCCC",
+            "selection_bg": "#0078D7",
+            "selection_fg": "#FFFFFF",
+        },
+        "dark": {
+            "name": "Dark Mode",
+            "bg": "#1E1E1E",
+            "fg": "#D4D4D4",
+            "bg_secondary": "#252526",
+            "fg_secondary": "#858585",
+            "bg_highlight": "#2D2D2D",
+            "border": "#3C3C3C",
+            "selection_bg": "#094771",
+            "selection_fg": "#FFFFFF",
+        }
+    }
     
     # Task settings
     DEFAULT_CATEGORY = "General"
